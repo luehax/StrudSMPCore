@@ -19,11 +19,11 @@ jobs:
 
           cat << 'EOF' > src/main/resources/plugin.yml
           name: StrudSMPCore
-          version: 1.0.0
+          version: 1.1.0
           main: com.strudsen.core.StrudSMPCore
           api-version: '1.21'
-          description: Strud SMP Main Menu, Player Stats Directory, Sins Currency, and Settings System
-          softdepend: [DonutEconomy, StrudsHomes, StrudsRTP, StrudsCombat]
+          description: Strud SMP Main Menu, Player Stats, Sins & /sinshop Spawner Store, /afk, and Settings
+          softdepend: [DonutEconomy, StrudsSpawners, StrudsHomes, StrudsRTP, StrudsCombat]
           commands:
             settings:
               description: Opens the Strud SMP Settings menu
@@ -36,11 +36,15 @@ jobs:
               description: Opens the Strud SMP Player Stats directory
               usage: /stats
             sinshop:
-              description: Opens the Sin Shop
+              description: Opens the Sin Shop to buy spawners with Sins
               usage: /sinshop
-            sins:
+              aliases: [shardshop, sins]
+            afk:
+              description: Toggle AFK mode to earn 2 Sins every 5 minutes
+              usage: /afk
+            givesins:
               description: Admin command to manage player Sins
-              usage: /sins <give|take|set> <player> <amount>
+              usage: /givesins <give|take|set> <player> <amount>
               permission: strudsmp.admin
           permissions:
             strudsmp.admin:
@@ -55,7 +59,7 @@ jobs:
               <modelVersion>4.0.0</modelVersion>
               <groupId>com.strudsen</groupId>
               <artifactId>StrudSMPCore</artifactId>
-              <version>1.0.0</version>
+              <version>1.1.0</version>
               <packaging>jar</packaging>
               <properties>
                   <maven.compiler.source>21</maven.compiler.source>
@@ -103,6 +107,7 @@ jobs:
           import org.bukkit.OfflinePlayer;
           import org.bukkit.Sound;
           import org.bukkit.Statistic;
+          import org.bukkit.block.CreatureSpawner;
           import org.bukkit.command.Command;
           import org.bukkit.command.CommandExecutor;
           import org.bukkit.command.CommandSender;
@@ -110,6 +115,7 @@ jobs:
           import org.bukkit.configuration.file.YamlConfiguration;
           import org.bukkit.entity.EnderPearl;
           import org.bukkit.entity.Entity;
+          import org.bukkit.entity.EntityType;
           import org.bukkit.entity.Monster;
           import org.bukkit.entity.Phantom;
           import org.bukkit.entity.Player;
@@ -122,10 +128,12 @@ jobs:
           import org.bukkit.event.entity.EntityDeathEvent;
           import org.bukkit.event.entity.PlayerDeathEvent;
           import org.bukkit.event.inventory.InventoryClickEvent;
+          import org.bukkit.event.player.PlayerMoveEvent;
           import org.bukkit.event.player.PlayerQuitEvent;
           import org.bukkit.event.player.PlayerSwapHandItemsEvent;
           import org.bukkit.inventory.Inventory;
           import org.bukkit.inventory.ItemStack;
+          import org.bukkit.inventory.meta.BlockStateMeta;
           import org.bukkit.inventory.meta.ItemMeta;
           import org.bukkit.inventory.meta.SkullMeta;
           import org.bukkit.persistence.PersistentDataContainer;
@@ -147,6 +155,12 @@ jobs:
               private static final String TITLE_SETTINGS = "Settings";
               private static final String TITLE_STATS_LIST = "Player Stats";
               private static final String TITLE_STATS_VIEW = "Stats - ";
+              private static final String TITLE_SIN_SHOP = "SHOP - SIN SHOP";
+
+              private static final int SPAWNER_COST_SINS = 2500;
+              private static final int AFK_REWARD_SINS = 2;
+              private static final int ACTIVE_PLAY_REWARD_SINS = 1;
+              private static final int KILL_REWARD_SINS = 5;
 
               private File dataFile;
               private YamlConfiguration dataConfig;
@@ -154,8 +168,29 @@ jobs:
               private final Map<UUID, PlayerProfile> profiles = new HashMap<>();
               private final Set<UUID> awaitingStatsAdd = new HashSet<>();
 
+              private final Map<UUID, Long> afkSinceMs = new HashMap<>();
+              private final Map<UUID, Location> afkAnchorLoc = new HashMap<>();
+              private final Map<UUID, Long> lastPassiveSinMs = new HashMap<>();
+              private final Map<UUID, ShopViewState> shopViews = new HashMap<>();
+
               private NamespacedKey actionKey;
               private NamespacedKey targetKey;
+
+              // 12 approved spawner types (Enderman, Zombified Piglin, Witch, Slime, Wither Skeleton, Guardian excluded)
+              private static final List<SpawnerOffer> ALL_OFFERS = List.of(
+                      new SpawnerOffer(EntityType.SKELETON, "HOSTILE"),
+                      new SpawnerOffer(EntityType.ZOMBIE, "HOSTILE"),
+                      new SpawnerOffer(EntityType.CREEPER, "HOSTILE"),
+                      new SpawnerOffer(EntityType.SPIDER, "HOSTILE"),
+                      new SpawnerOffer(EntityType.CAVE_SPIDER, "HOSTILE"),
+                      new SpawnerOffer(EntityType.BLAZE, "SPECIAL"),
+                      new SpawnerOffer(EntityType.MAGMA_CUBE, "SPECIAL"),
+                      new SpawnerOffer(EntityType.IRON_GOLEM, "SPECIAL"),
+                      new SpawnerOffer(EntityType.COW, "PASSIVE"),
+                      new SpawnerOffer(EntityType.PIG, "PASSIVE"),
+                      new SpawnerOffer(EntityType.SHEEP, "PASSIVE"),
+                      new SpawnerOffer(EntityType.CHICKEN, "PASSIVE")
+              );
 
               @Override
               public void onEnable() {
@@ -164,27 +199,62 @@ jobs:
                   this.dataFile = new File(getDataFolder(), "playerdata.yml");
                   loadAllData();
 
-                  for (String cmd : List.of("settings", "menu", "stats", "sinshop", "sins")) {
+                  for (String cmd : List.of("settings", "menu", "stats", "sinshop", "afk", "givesins")) {
                       if (getCommand(cmd) != null) {
                           getCommand(cmd).setExecutor(this);
                       }
                   }
                   getServer().getPluginManager().registerEvents(this, this);
 
-                  // Night Vision maintenance (does NOT touch DonutEconomy's SidebarManager scoreboard)
                   Bukkit.getScheduler().runTaskTimer(this, () -> {
+                      long now = System.currentTimeMillis();
+                      long fiveMinutesMs = 300_000L;
+
                       for (Player p : Bukkit.getOnlinePlayers()) {
-                          PlayerProfile prof = getProfile(p.getUniqueId());
+                          UUID id = p.getUniqueId();
+                          PlayerProfile prof = getProfile(id);
+
                           if (prof.getBool("night_vision", false)) {
                               p.addPotionEffect(new PotionEffect(PotionEffectType.NIGHT_VISION, 400, 0, true, false, false));
+                          }
+
+                          if (afkSinceMs.containsKey(id)) {
+                              long start = afkSinceMs.get(id);
+                              long elapsed = now - start;
+                              long remainingSec = Math.max(0L, (fiveMinutesMs - elapsed) / 1000L);
+                              long mins = remainingSec / 60;
+                              long secs = remainingSec % 60;
+
+                              p.sendActionBar(Component.text("✦ AFK Mode Active ", NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD)
+                                      .append(Component.text("| Next +2 Sins in ", NamedTextColor.GRAY).decoration(TextDecoration.BOLD, false))
+                                      .append(Component.text(String.format("%d:%02d", mins, secs), NamedTextColor.GOLD, TextDecoration.BOLD)));
+
+                              if (elapsed >= fiveMinutesMs) {
+                                  afkSinceMs.put(id, now);
+                                  prof.sins += AFK_REWARD_SINS;
+                                  saveAllData();
+                                  p.playSound(p.getLocation(), Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 0.8f, 1.4f);
+                                  p.sendMessage(Component.text("✦ You earned ", NamedTextColor.LIGHT_PURPLE)
+                                          .append(Component.text("+" + AFK_REWARD_SINS + " Sins", NamedTextColor.GOLD, TextDecoration.BOLD))
+                                          .append(Component.text(" for AFKing! (Total: " + prof.sins + " Sins)", NamedTextColor.LIGHT_PURPLE)));
+                              }
+                          } else {
+                              long lastActive = lastPassiveSinMs.computeIfAbsent(id, k -> now);
+                              if (now - lastActive >= fiveMinutesMs) {
+                                  lastPassiveSinMs.put(id, now);
+                                  prof.sins += ACTIVE_PLAY_REWARD_SINS;
+                                  saveAllData();
+                                  p.sendMessage(Component.text("✦ You earned ", NamedTextColor.LIGHT_PURPLE)
+                                          .append(Component.text("+" + ACTIVE_PLAY_REWARD_SINS + " Sin", NamedTextColor.GOLD, TextDecoration.BOLD))
+                                          .append(Component.text(" for playing on Strud SMP! (Total: " + prof.sins + " Sins)", NamedTextColor.LIGHT_PURPLE)));
+                              }
                           }
                       }
                   }, 40L, 40L);
 
-                  // Auto-save every 2 minutes
                   Bukkit.getScheduler().runTaskTimer(this, this::saveAllData, 2400L, 2400L);
 
-                  getLogger().info("StrudSMPCore enabled and linked with DonutEconomy!");
+                  getLogger().info("StrudSMPCore v1.1.0 enabled! /sinshop, /afk, and Sin rewards active.");
               }
 
               @Override
@@ -192,7 +262,7 @@ jobs:
                   saveAllData();
               }
 
-              // ==================== DONUTECONOMY INTEGRATION ====================
+              // ==================== DONUTECONOMY & STRUDSSPAWNERS INTEGRATION ====================
               private long getEconomyBalance(UUID uuid) {
                   Plugin eco = Bukkit.getPluginManager().getPlugin("DonutEconomy");
                   if (eco != null && eco.isEnabled()) {
@@ -227,6 +297,30 @@ jobs:
                   return 0L;
               }
 
+              private ItemStack buildSpawnerItemForPlayer(EntityType type, int amount) {
+                  ItemStack item = new ItemStack(Material.SPAWNER, amount);
+                  ItemMeta meta = item.getItemMeta();
+                  if (meta != null) {
+                      meta.displayName(Component.text(formatMobName(type) + " Spawner", NamedTextColor.GOLD, TextDecoration.BOLD).decoration(TextDecoration.ITALIC, false));
+                      meta.lore(List.of(
+                              Component.text("Shift + Right-Click to stack with matching spawners", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false),
+                              Component.text("Mine with Silk Touch to pick back up", NamedTextColor.YELLOW).decoration(TextDecoration.ITALIC, false)
+                      ));
+                      Plugin spawnerPlugin = Bukkit.getPluginManager().getPlugin("StrudsSpawners");
+                      NamespacedKey key = (spawnerPlugin != null)
+                              ? new NamespacedKey(spawnerPlugin, "spawner_mob_type")
+                              : new NamespacedKey("strudsspawners", "spawner_mob_type");
+                      meta.getPersistentDataContainer().set(key, PersistentDataType.STRING, type.name());
+
+                      if (meta instanceof BlockStateMeta bsm && bsm.getBlockState() instanceof CreatureSpawner cs) {
+                          cs.setSpawnedType(type);
+                          bsm.setBlockState(cs);
+                      }
+                      item.setItemMeta(meta);
+                  }
+                  return item;
+              }
+
               private String formatMoney(long amount) {
                   if (amount >= 1_000_000_000L) return "$" + trim(amount / 1_000_000_000.0) + "B";
                   if (amount >= 1_000_000L) return "$" + trim(amount / 1_000_000.0) + "M";
@@ -244,13 +338,13 @@ jobs:
               public boolean onCommand(@NotNull CommandSender sender, @NotNull Command command, @NotNull String label, @NotNull String[] args) {
                   String cmd = command.getName().toLowerCase(Locale.ROOT);
 
-                  if (cmd.equals("sins")) {
+                  if (cmd.equals("givesins")) {
                       if (!sender.hasPermission("strudsmp.admin")) {
                           sender.sendMessage(Component.text("No permission.", NamedTextColor.RED));
                           return true;
                       }
                       if (args.length != 3) {
-                          sender.sendMessage(Component.text("Usage: /sins <give|take|set> <player> <amount>", NamedTextColor.YELLOW));
+                          sender.sendMessage(Component.text("Usage: /givesins <give|take|set> <player> <amount>", NamedTextColor.YELLOW));
                           return true;
                       }
                       OfflinePlayer target = Bukkit.getOfflinePlayer(args[1]);
@@ -267,7 +361,7 @@ jobs:
                           case "take" -> prof.sins = Math.max(0, prof.sins - amt);
                           case "set" -> prof.sins = Math.max(0, amt);
                           default -> {
-                              sender.sendMessage(Component.text("Usage: /sins <give|take|set> <player> <amount>", NamedTextColor.YELLOW));
+                              sender.sendMessage(Component.text("Usage: /givesins <give|take|set> <player> <amount>", NamedTextColor.YELLOW));
                               return true;
                           }
                       }
@@ -277,7 +371,7 @@ jobs:
                   }
 
                   if (!(sender instanceof Player player)) {
-                      sender.sendMessage(Component.text("Only players can open Strud SMP menus.", NamedTextColor.RED));
+                      sender.sendMessage(Component.text("Only players can use Strud SMP commands.", NamedTextColor.RED));
                       return true;
                   }
 
@@ -285,14 +379,44 @@ jobs:
                       case "settings" -> openSettingsMain(player);
                       case "menu" -> openMainHub(player);
                       case "stats" -> openStatsList(player);
-                      case "sinshop" -> player.sendMessage(Component.text("Sin Shop is opening soon! You currently have ", NamedTextColor.LIGHT_PURPLE)
-                              .append(Component.text(getProfile(player.getUniqueId()).sins + " Sins", NamedTextColor.GOLD, TextDecoration.BOLD))
-                              .append(Component.text(".", NamedTextColor.LIGHT_PURPLE)));
+                      case "sinshop" -> openSinShop(player, "ALL", 0);
+                      case "afk" -> toggleAfk(player);
                   }
                   return true;
               }
 
-              // Sneak + Swap Hand (F key, or G if rebound by player) opens Strud SMP Main Hub
+              // ==================== /AFK SYSTEM ====================
+              private void toggleAfk(Player player) {
+                  UUID id = player.getUniqueId();
+                  if (afkSinceMs.remove(id) != null) {
+                      afkAnchorLoc.remove(id);
+                      player.sendActionBar(Component.empty());
+                      player.sendMessage(Component.text("You are no longer AFK.", NamedTextColor.YELLOW));
+                  } else {
+                      afkSinceMs.put(id, System.currentTimeMillis());
+                      afkAnchorLoc.put(id, player.getLocation().clone());
+                      player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_CHIME, 0.8f, 1.2f);
+                      player.sendMessage(Component.text("✦ You are now AFK! You will earn ", NamedTextColor.LIGHT_PURPLE)
+                              .append(Component.text("2 Sins every 5 minutes", NamedTextColor.GOLD, TextDecoration.BOLD))
+                              .append(Component.text(". Move or type /afk to exit.", NamedTextColor.LIGHT_PURPLE)));
+                  }
+              }
+
+              @EventHandler(ignoreCancelled = true)
+              public void onPlayerMove(PlayerMoveEvent event) {
+                  Player player = event.getPlayer();
+                  UUID id = player.getUniqueId();
+                  Location anchor = afkAnchorLoc.get(id);
+                  if (anchor == null) return;
+
+                  if (event.getTo().getWorld() != anchor.getWorld() || event.getTo().distanceSquared(anchor) > 2.25) {
+                      afkSinceMs.remove(id);
+                      afkAnchorLoc.remove(id);
+                      player.sendActionBar(Component.empty());
+                      player.sendMessage(Component.text("You moved and exited AFK mode.", NamedTextColor.YELLOW));
+                  }
+              }
+
               @EventHandler
               public void onSwapHand(PlayerSwapHandItemsEvent event) {
                   Player player = event.getPlayer();
@@ -302,12 +426,98 @@ jobs:
                   }
               }
 
+              // ==================== GUI: /SINSHOP ====================
+              public void openSinShop(Player player, String filter, int page) {
+                  List<SpawnerOffer> filtered = new ArrayList<>();
+                  for (SpawnerOffer offer : ALL_OFFERS) {
+                      if (filter.equals("ALL") || offer.category.equals(filter)) {
+                          filtered.add(offer);
+                      }
+                  }
+
+                  int perPage = 9;
+                  int maxPages = Math.max(1, (int) Math.ceil((double) filtered.size() / perPage));
+                  int safePage = Math.max(0, Math.min(page, maxPages - 1));
+
+                  shopViews.put(player.getUniqueId(), new ShopViewState(filter, safePage));
+                  PlayerProfile prof = getProfile(player.getUniqueId());
+
+                  Inventory inv = Bukkit.createInventory(null, 27, Component.text(TITLE_SIN_SHOP));
+
+                  // Top Row Levers (Slots 3, 4, 5)
+                  inv.setItem(3, makeLever("All Spawners", filter.equals("ALL"), "ALL"));
+                  inv.setItem(4, makeLever("Hostile Mobs", filter.equals("HOSTILE"), "HOSTILE"));
+                  inv.setItem(5, makeLever("Special & Passive", filter.equals("SPECIAL") || filter.equals("PASSIVE"),
+                          filter.equals("SPECIAL") ? "PASSIVE" : "SPECIAL"));
+
+                  // Middle Row Spawners (Slots 9..17)
+                  int start = safePage * perPage;
+                  int end = Math.min(start + perPage, filtered.size());
+                  for (int i = start; i < end; i++) {
+                      SpawnerOffer offer = filtered.get(i);
+                      int slot = 9 + (i - start);
+                      boolean canAfford = prof.sins >= SPAWNER_COST_SINS;
+
+                      ItemStack icon = new ItemStack(Material.SPAWNER);
+                      ItemMeta meta = icon.getItemMeta();
+                      if (meta != null) {
+                          meta.displayName(Component.text(formatMobName(offer.type) + " Spawner", NamedTextColor.GOLD, TextDecoration.BOLD)
+                                  .decoration(TextDecoration.ITALIC, false));
+                          meta.lore(List.of(
+                                  Component.text("Price: ", NamedTextColor.GRAY)
+                                          .append(Component.text("2,500 Sins", NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD))
+                                          .decoration(TextDecoration.ITALIC, false),
+                                  Component.text("Your Sins: ", NamedTextColor.GRAY)
+                                          .append(Component.text(prof.sins + " Sins", canAfford ? NamedTextColor.GREEN : NamedTextColor.RED))
+                                          .decoration(TextDecoration.ITALIC, false),
+                                  Component.empty(),
+                                  Component.text(canAfford ? "Click to purchase 1x Spawner!" : "Not enough Sins! Use /afk or PvP to earn more.",
+                                          canAfford ? NamedTextColor.GREEN : NamedTextColor.RED).decoration(TextDecoration.ITALIC, false)
+                          ));
+                          meta.getPersistentDataContainer().set(actionKey, PersistentDataType.STRING, "BUY_SPAWNER");
+                          meta.getPersistentDataContainer().set(targetKey, PersistentDataType.STRING, offer.type.name());
+                          icon.setItemMeta(meta);
+                      }
+                      inv.setItem(slot, icon);
+                  }
+
+                  // Bottom Row Navigation & Balance Info
+                  if (safePage > 0) {
+                      inv.setItem(18, makeBtn(Material.ARROW, "Previous Page", List.of("Page " + safePage + " of " + maxPages), "SIN_PAGE", String.valueOf(safePage - 1)));
+                  }
+
+                  inv.setItem(22, makeBtn(Material.AMETHYST_SHARD, "Your Sins: " + prof.sins,
+                          List.of("Earn +2 Sins every 5m with /afk", "Earn +1 Sin every 5m while playing", "Earn +5 Sins per player kill"), "NONE", null));
+
+                  if (safePage < maxPages - 1) {
+                      inv.setItem(26, makeBtn(Material.ARROW, "Next Page", List.of("Page " + (safePage + 2) + " of " + maxPages), "SIN_PAGE", String.valueOf(safePage + 1)));
+                  }
+
+                  player.openInventory(inv);
+              }
+
+              private ItemStack makeLever(String label, boolean active, String filterValue) {
+                  ItemStack lever = new ItemStack(Material.LEVER);
+                  ItemMeta meta = lever.getItemMeta();
+                  if (meta != null) {
+                      meta.displayName(Component.text(label, active ? NamedTextColor.GREEN : NamedTextColor.YELLOW, TextDecoration.BOLD)
+                              .decoration(TextDecoration.ITALIC, false));
+                      meta.lore(List.of(
+                              Component.text(active ? "Currently Selected" : "Click to filter spawners", active ? NamedTextColor.GREEN : NamedTextColor.GRAY)
+                                      .decoration(TextDecoration.ITALIC, false)
+                      ));
+                      meta.getPersistentDataContainer().set(actionKey, PersistentDataType.STRING, "SIN_FILTER");
+                      meta.getPersistentDataContainer().set(targetKey, PersistentDataType.STRING, filterValue);
+                      lever.setItemMeta(meta);
+                  }
+                  return lever;
+              }
+
               // ==================== GUI 1: STRUD SMP MAIN HUB ====================
               public void openMainHub(Player player) {
                   Inventory inv = Bukkit.createInventory(null, 54, Component.text(TITLE_HUB));
                   fillBorder(inv, Material.GRAY_STAINED_GLASS_PANE);
 
-                  // Left & Right columns matching Screenshot 1, wired directly to DonutEconomy & Struds plugins
                   inv.setItem(11, makeBtn(Material.RED_BED, "Homes", List.of("Manage and teleport to your saved homes"), "CMD", "home"));
                   inv.setItem(15, makeBtn(Material.ENDER_PEARL, "RTP", List.of("Randomly teleport far from spawn"), "CMD", "rtp"));
 
@@ -318,7 +528,7 @@ jobs:
                   inv.setItem(33, makeBtn(Material.PLAYER_HEAD, "Friends", List.of("Manage your Strud SMP friends list"), "SOON", "Friends"));
 
                   inv.setItem(38, makeBtn(Material.PAPER, "Orders", List.of("Place and fill buy orders (/orders)"), "CMD", "orders"));
-                  inv.setItem(42, makeBtn(Material.AMETHYST_SHARD, "Sin Shop", List.of("Spend your Sins on exclusive items & perks", "Your Sins: " + getProfile(player.getUniqueId()).sins), "CMD", "sinshop"));
+                  inv.setItem(42, makeBtn(Material.AMETHYST_SHARD, "Sin Shop", List.of("Buy spawners for 2,500 Sins each!", "Your Sins: " + getProfile(player.getUniqueId()).sins), "CMD", "sinshop"));
 
                   inv.setItem(47, makeBtn(Material.CHEST, "Sell", List.of("Open the item sell menu (/sell)"), "CMD", "sell"));
                   inv.setItem(48, makeBtn(Material.COMPASS, "Teleport", List.of("Send TPA & TPAHere requests"), "SOON", "Teleport"));
@@ -470,11 +680,11 @@ jobs:
                           inv.setItem(15, makeToggle(Material.TRIPWIRE_HOOK, "Private Transactions", prof.getBool("private_transactions", true), "PRIVACY", "private_transactions"));
                       }
                       case "SCOREBOARD" -> {
-                          // Bridges directly to DonutEconomy's /sidebar command so they never conflict
-                          inv.setItem(11, makeToggle(Material.PAPER, "Sidebar Display (/sidebar)", prof.getBool("sb_enabled", true), "SCOREBOARD", "toggle_sidebar_bridge"));
-                          inv.setItem(12, makeToggle(Material.EMERALD, "Show Money", prof.getBool("sb_money", true), "SCOREBOARD", "sb_money"));
-                          inv.setItem(13, makeToggle(Material.AMETHYST_SHARD, "Show Sins", prof.getBool("sb_sins", true), "SCOREBOARD", "sb_sins"));
-                          inv.setItem(14, makeToggle(Material.DIAMOND_SWORD, "Show Kills", prof.getBool("sb_kills", true), "SCOREBOARD", "sb_kills"));
+                          inv.setItem(10, makeToggle(Material.PAPER, "Sidebar Display (/sidebar)", prof.getBool("sb_enabled", true), "SCOREBOARD", "toggle_sidebar_bridge"));
+                          inv.setItem(11, makeToggle(Material.EMERALD, "Show Money", prof.getBool("sb_money", true), "SCOREBOARD", "sb_money"));
+                          inv.setItem(12, makeToggle(Material.AMETHYST_SHARD, "Show Sins", prof.getBool("sb_sins", true), "SCOREBOARD", "sb_sins"));
+                          inv.setItem(13, makeToggle(Material.DIAMOND_SWORD, "Show Kills", prof.getBool("sb_kills", true), "SCOREBOARD", "sb_kills"));
+                          inv.setItem(14, makeToggle(Material.SKELETON_SKULL, "Show Deaths", prof.getBool("sb_deaths", true), "SCOREBOARD", "sb_deaths"));
                           inv.setItem(15, makeToggle(Material.CLOCK, "Show Playtime", prof.getBool("sb_playtime", true), "SCOREBOARD", "sb_playtime"));
                       }
                       case "GENERAL" -> {
@@ -498,7 +708,8 @@ jobs:
 
                   String title = PlainTextComponentSerializer.plainText().serialize(event.getView().title());
                   if (!title.equals(TITLE_HUB) && !title.startsWith(TITLE_SETTINGS)
-                          && !title.equals(TITLE_STATS_LIST) && !title.startsWith(TITLE_STATS_VIEW)) {
+                          && !title.equals(TITLE_STATS_LIST) && !title.startsWith(TITLE_STATS_VIEW)
+                          && !title.equals(TITLE_SIN_SHOP)) {
                       return;
                   }
 
@@ -529,6 +740,40 @@ jobs:
                           awaitingStatsAdd.add(player.getUniqueId());
                           player.closeInventory();
                           player.sendMessage(Component.text("Type the Minecraft username you want to add to your Stats list (or 'cancel'):", NamedTextColor.YELLOW));
+                      }
+                      case "SIN_FILTER" -> {
+                          if (target != null) openSinShop(player, target, 0);
+                      }
+                      case "SIN_PAGE" -> {
+                          ShopViewState st = shopViews.getOrDefault(player.getUniqueId(), new ShopViewState("ALL", 0));
+                          int nextPage = Integer.parseInt(target);
+                          openSinShop(player, st.filter, nextPage);
+                      }
+                      case "BUY_SPAWNER" -> {
+                          if (target == null) return;
+                          PlayerProfile prof = getProfile(player.getUniqueId());
+                          if (prof.sins < SPAWNER_COST_SINS) {
+                              player.playSound(player.getLocation(), Sound.ENTITY_VILLAGER_NO, 1f, 1f);
+                              player.sendMessage(Component.text("You need 2,500 Sins to buy this spawner! (You have " + prof.sins + " Sins)", NamedTextColor.RED));
+                              return;
+                          }
+                          EntityType type = EntityType.valueOf(target);
+                          prof.sins -= SPAWNER_COST_SINS;
+                          saveAllData();
+
+                          ItemStack spawner = buildSpawnerItemForPlayer(type, 1);
+                          Map<Integer, ItemStack> leftover = player.getInventory().addItem(spawner);
+                          for (ItemStack rem : leftover.values()) {
+                              player.getWorld().dropItemNaturally(player.getLocation(), rem);
+                          }
+
+                          player.playSound(player.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 0.8f, 1.4f);
+                          player.sendMessage(Component.text("Purchased ", NamedTextColor.GREEN)
+                                  .append(Component.text("1x " + formatMobName(type) + " Spawner", NamedTextColor.GOLD, TextDecoration.BOLD))
+                                  .append(Component.text(" for 2,500 Sins! Remaining Sins: " + prof.sins, NamedTextColor.GREEN)));
+
+                          ShopViewState st = shopViews.getOrDefault(player.getUniqueId(), new ShopViewState("ALL", 0));
+                          openSinShop(player, st.filter, st.page);
                       }
                       case "CAT" -> {
                           if (target != null) openSettingsCategory(player, target);
@@ -666,7 +911,7 @@ jobs:
                   return list;
               }
 
-              // ==================== DESTROY PEARL ON DEATH & STAT TRACKING ====================
+              // ==================== DESTROY PEARL ON DEATH & PVP KILL SIN REWARD ====================
               @EventHandler
               public void onPlayerDeath(PlayerDeathEvent event) {
                   Player dead = event.getEntity();
@@ -675,7 +920,15 @@ jobs:
 
                   Player killer = dead.getKiller();
                   if (killer != null && !killer.equals(dead)) {
-                      getProfile(killer.getUniqueId()).kills++;
+                      PlayerProfile killerProf = getProfile(killer.getUniqueId());
+                      killerProf.kills++;
+                      killerProf.sins += KILL_REWARD_SINS;
+                      saveAllData();
+
+                      killer.playSound(killer.getLocation(), Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 1f, 1.3f);
+                      killer.sendMessage(Component.text("✦ You earned ", NamedTextColor.LIGHT_PURPLE)
+                              .append(Component.text("+" + KILL_REWARD_SINS + " Sins", NamedTextColor.GOLD, TextDecoration.BOLD))
+                              .append(Component.text(" for slaying " + dead.getName() + "! (Total: " + killerProf.sins + " Sins)", NamedTextColor.LIGHT_PURPLE)));
                   }
 
                   if (deadProf.getBool("destroy_pearl_death", false)) {
@@ -707,7 +960,12 @@ jobs:
 
               @EventHandler
               public void onQuit(PlayerQuitEvent event) {
-                  awaitingStatsAdd.remove(event.getPlayer().getUniqueId());
+                  UUID id = event.getPlayer().getUniqueId();
+                  awaitingStatsAdd.remove(id);
+                  afkSinceMs.remove(id);
+                  afkAnchorLoc.remove(id);
+                  lastPassiveSinMs.remove(id);
+                  shopViews.remove(id);
                   saveAllData();
               }
 
@@ -771,102 +1029,4 @@ jobs:
                   return item;
               }
 
-              private String formatDuration(long totalSeconds) {
-                  long days = totalSeconds / 86400;
-                  long hours = (totalSeconds % 86400) / 3600;
-                  long minutes = (totalSeconds % 3600) / 60;
-                  if (days > 0) return days + "d " + hours + "h " + minutes + "m";
-                  return hours + "h " + minutes + "m";
-              }
-
-              private PlayerProfile getProfile(UUID uuid) {
-                  return profiles.computeIfAbsent(uuid, k -> new PlayerProfile());
-              }
-
-              private void loadAllData() {
-                  profiles.clear();
-                  if (!dataFile.exists()) {
-                      getDataFolder().mkdirs();
-                      try { dataFile.createNewFile(); } catch (IOException ignored) {}
-                  }
-                  dataConfig = YamlConfiguration.loadConfiguration(dataFile);
-                  for (String uuidStr : dataConfig.getKeys(false)) {
-                      try {
-                          UUID uuid = UUID.fromString(uuidStr);
-                          ConfigurationSection sec = dataConfig.getConfigurationSection(uuidStr);
-                          if (sec == null) continue;
-                          PlayerProfile prof = new PlayerProfile();
-                          prof.kills = sec.getInt("kills", 0);
-                          prof.deaths = sec.getInt("deaths", 0);
-                          prof.mobKills = sec.getInt("mobKills", 0);
-                          prof.blocksPlaced = sec.getLong("blocksPlaced", 0);
-                          prof.blocksBroken = sec.getLong("blocksBroken", 0);
-                          prof.sins = sec.getInt("sins", 0);
-                          prof.trackedStatsPlayers.addAll(sec.getStringList("trackedStatsPlayers"));
-
-                          ConfigurationSection boolSec = sec.getConfigurationSection("booleans");
-                          if (boolSec != null) {
-                              for (String k : boolSec.getKeys(false)) prof.booleans.put(k, boolSec.getBoolean(k));
-                          }
-                          ConfigurationSection strSec = sec.getConfigurationSection("strings");
-                          if (strSec != null) {
-                              for (String k : strSec.getKeys(false)) prof.strings.put(k, strSec.getString(k));
-                          }
-                          profiles.put(uuid, prof);
-                      } catch (Exception ignored) {}
-                  }
-              }
-
-              private void saveAllData() {
-                  dataConfig = new YamlConfiguration();
-                  for (Map.Entry<UUID, PlayerProfile> entry : profiles.entrySet()) {
-                      String base = entry.getKey().toString();
-                      PlayerProfile p = entry.getValue();
-                      dataConfig.set(base + ".kills", p.kills);
-                      dataConfig.set(base + ".deaths", p.deaths);
-                      dataConfig.set(base + ".mobKills", p.mobKills);
-                      dataConfig.set(base + ".blocksPlaced", p.blocksPlaced);
-                      dataConfig.set(base + ".blocksBroken", p.blocksBroken);
-                      dataConfig.set(base + ".sins", p.sins);
-                      dataConfig.set(base + ".trackedStatsPlayers", new ArrayList<>(p.trackedStatsPlayers));
-
-                      for (Map.Entry<String, Boolean> b : p.booleans.entrySet()) {
-                          dataConfig.set(base + ".booleans." + b.getKey(), b.getValue());
-                      }
-                      for (Map.Entry<String, String> s : p.strings.entrySet()) {
-                          dataConfig.set(base + ".strings." + s.getKey(), s.getValue());
-                      }
-                  }
-                  try { dataConfig.save(dataFile); } catch (IOException e) { getLogger().severe("Failed saving playerdata.yml: " + e.getMessage()); }
-              }
-
-              private static class PlayerProfile {
-                  int kills = 0;
-                  int deaths = 0;
-                  int mobKills = 0;
-                  long blocksPlaced = 0;
-                  long blocksBroken = 0;
-                  int sins = 0;
-                  final LinkedHashSet<String> trackedStatsPlayers = new LinkedHashSet<>();
-                  final Map<String, Boolean> booleans = new HashMap<>();
-                  final Map<String, String> strings = new HashMap<>();
-
-                  boolean getBool(String key, boolean def) {
-                      return booleans.getOrDefault(key, def);
-                  }
-
-                  String getStr(String key, String def) {
-                      return strings.getOrDefault(key, def);
-                  }
-              }
-          }
-          EOF
-
-      - name: Compile JAR
-        run: mvn clean package
-
-      - name: Upload Plugin JAR
-        uses: actions/upload-artifact@v4
-        with:
-          name: StrudSMPCore-1.0.0
-          path: target/StrudSMPCore-1.0.0.jar
+              private String formatMobName(
