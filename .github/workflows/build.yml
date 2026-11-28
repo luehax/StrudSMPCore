@@ -1029,4 +1029,123 @@ jobs:
                   return item;
               }
 
-              private String formatMobName(
+              private String formatMobName(EntityType type) {
+                  String[] parts = type.name().toLowerCase(Locale.ROOT).split("_");
+                  StringBuilder sb = new StringBuilder();
+                  for (String p : parts) {
+                      if (!p.isEmpty()) sb.append(Character.toUpperCase(p.charAt(0))).append(p.substring(1)).append(" ");
+                  }
+                  return sb.toString().trim();
+              }
+
+              private String formatDuration(long totalSeconds) {
+                  long days = totalSeconds / 86400;
+                  long hours = (totalSeconds % 86400) / 3600;
+                  long minutes = (totalSeconds % 3600) / 60;
+                  if (days > 0) return days + "d " + hours + "h " + minutes + "m";
+                  return hours + "h " + minutes + "m";
+              }
+
+              private PlayerProfile getProfile(UUID uuid) {
+                  return profiles.computeIfAbsent(uuid, k -> new PlayerProfile());
+              }
+
+              private void loadAllData() {
+                  profiles.clear();
+                  if (!dataFile.exists()) {
+                      getDataFolder().mkdirs();
+                      try { dataFile.createNewFile(); } catch (IOException ignored) {}
+                  }
+                  dataConfig = YamlConfiguration.loadConfiguration(dataFile);
+                  for (String uuidStr : dataConfig.getKeys(false)) {
+                      try {
+                          UUID uuid = UUID.fromString(uuidStr);
+                          ConfigurationSection sec = dataConfig.getConfigurationSection(uuidStr);
+                          if (sec == null) continue;
+                          PlayerProfile prof = new PlayerProfile();
+                          prof.kills = sec.getInt("kills", 0);
+                          prof.deaths = sec.getInt("deaths", 0);
+                          prof.mobKills = sec.getInt("mobKills", 0);
+                          prof.blocksPlaced = sec.getLong("blocksPlaced", 0);
+                          prof.blocksBroken = sec.getLong("blocksBroken", 0);
+                          prof.sins = sec.getInt("sins", 0);
+                          prof.trackedStatsPlayers.addAll(sec.getStringList("trackedStatsPlayers"));
+
+                          ConfigurationSection boolSec = sec.getConfigurationSection("booleans");
+                          if (boolSec != null) {
+                              for (String k : boolSec.getKeys(false)) prof.booleans.put(k, boolSec.getBoolean(k));
+                          }
+                          ConfigurationSection strSec = sec.getConfigurationSection("strings");
+                          if (strSec != null) {
+                              for (String k : strSec.getKeys(false)) prof.strings.put(k, strSec.getString(k));
+                          }
+                          profiles.put(uuid, prof);
+                      } catch (Exception ignored) {}
+                  }
+              }
+
+              private void saveAllData() {
+                  dataConfig = new YamlConfiguration();
+                  for (Map.Entry<UUID, PlayerProfile> entry : profiles.entrySet()) {
+                      String base = entry.getKey().toString();
+                      PlayerProfile p = entry.getValue();
+                      dataConfig.set(base + ".kills", p.kills);
+                      dataConfig.set(base + ".deaths", p.deaths);
+                      dataConfig.set(base + ".mobKills", p.mobKills);
+                      dataConfig.set(base + ".blocksPlaced", p.blocksPlaced);
+                      dataConfig.set(base + ".blocksBroken", p.blocksBroken);
+                      dataConfig.set(base + ".sins", p.sins);
+                      dataConfig.set(base + ".trackedStatsPlayers", new ArrayList<>(p.trackedStatsPlayers));
+
+                      for (Map.Entry<String, Boolean> b : p.booleans.entrySet()) {
+                          dataConfig.set(base + ".booleans." + b.getKey(), b.getValue());
+                      }
+                      for (Map.Entry<String, String> s : p.strings.entrySet()) {
+                          dataConfig.set(base + ".strings." + s.getKey(), s.getValue());
+                      }
+                  }
+                  try { dataConfig.save(dataFile); } catch (IOException e) { getLogger().severe("Failed saving playerdata.yml: " + e.getMessage()); }
+              }
+
+              private record SpawnerOffer(EntityType type, String category) {}
+
+              private static class ShopViewState {
+                  final String filter;
+                  final int page;
+
+                  ShopViewState(String filter, int page) {
+                      this.filter = filter;
+                      this.page = page;
+                  }
+              }
+
+              private static class PlayerProfile {
+                  int kills = 0;
+                  int deaths = 0;
+                  int mobKills = 0;
+                  long blocksPlaced = 0;
+                  long blocksBroken = 0;
+                  int sins = 0;
+                  final LinkedHashSet<String> trackedStatsPlayers = new LinkedHashSet<>();
+                  final Map<String, Boolean> booleans = new HashMap<>();
+                  final Map<String, String> strings = new HashMap<>();
+
+                  boolean getBool(String key, boolean def) {
+                      return booleans.getOrDefault(key, def);
+                  }
+
+                  String getStr(String key, String def) {
+                      return strings.getOrDefault(key, def);
+                  }
+              }
+          }
+          EOF
+
+      - name: Compile JAR
+        run: mvn clean package
+
+      - name: Upload Plugin JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: StrudSMPCore-1.1.0
+          path: target/StrudSMPCore-1.1.0.jar
