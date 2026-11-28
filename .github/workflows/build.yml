@@ -19,11 +19,11 @@ jobs:
 
           cat << 'EOF' > src/main/resources/plugin.yml
           name: StrudSMPCore
-          version: 1.1.0
+          version: 1.2.0
           main: com.strudsen.core.StrudSMPCore
           api-version: '1.21'
-          description: Strud SMP Main Menu, Player Stats, Sins & /sinshop Spawner Store, /afk, and Settings
-          softdepend: [DonutEconomy, StrudsSpawners, StrudsHomes, StrudsRTP, StrudsCombat]
+          description: Strud SMP Main Menu, Player Stats, Rank-Multiplied Sins, /sinshop, /afk, and Settings
+          softdepend: [DonutEconomy, StrudsSpawners, StrudsHomes, StrudsRTP, StrudsCombat, StrudsTPA, StrudsRanks]
           commands:
             settings:
               description: Opens the Strud SMP Settings menu
@@ -40,7 +40,7 @@ jobs:
               usage: /sinshop
               aliases: [shardshop, sins]
             afk:
-              description: Toggle AFK mode to earn 2 Sins every 5 minutes
+              description: Toggle AFK mode to earn Sins every 5 minutes
               usage: /afk
             givesins:
               description: Admin command to manage player Sins
@@ -59,7 +59,7 @@ jobs:
               <modelVersion>4.0.0</modelVersion>
               <groupId>com.strudsen</groupId>
               <artifactId>StrudSMPCore</artifactId>
-              <version>1.1.0</version>
+              <version>1.2.0</version>
               <packaging>jar</packaging>
               <properties>
                   <maven.compiler.source>21</maven.compiler.source>
@@ -158,9 +158,9 @@ jobs:
               private static final String TITLE_SIN_SHOP = "SHOP - SIN SHOP";
 
               private static final int SPAWNER_COST_SINS = 2500;
-              private static final int AFK_REWARD_SINS = 2;
-              private static final int ACTIVE_PLAY_REWARD_SINS = 1;
-              private static final int KILL_REWARD_SINS = 5;
+              private static final int BASE_AFK_REWARD_SINS = 2;
+              private static final int BASE_ACTIVE_PLAY_REWARD_SINS = 1;
+              private static final int BASE_KILL_REWARD_SINS = 5;
 
               private File dataFile;
               private YamlConfiguration dataConfig;
@@ -176,7 +176,6 @@ jobs:
               private NamespacedKey actionKey;
               private NamespacedKey targetKey;
 
-              // 12 approved spawner types (Enderman, Zombified Piglin, Witch, Slime, Wither Skeleton, Guardian excluded)
               private static final List<SpawnerOffer> ALL_OFFERS = List.of(
                       new SpawnerOffer(EntityType.SKELETON, "HOSTILE"),
                       new SpawnerOffer(EntityType.ZOMBIE, "HOSTILE"),
@@ -213,6 +212,7 @@ jobs:
                       for (Player p : Bukkit.getOnlinePlayers()) {
                           UUID id = p.getUniqueId();
                           PlayerProfile prof = getProfile(id);
+                          int mult = getSinMultiplier(id);
 
                           if (prof.getBool("night_vision", false)) {
                               p.addPotionEffect(new PotionEffect(PotionEffectType.NIGHT_VISION, 400, 0, true, false, false));
@@ -224,37 +224,38 @@ jobs:
                               long remainingSec = Math.max(0L, (fiveMinutesMs - elapsed) / 1000L);
                               long mins = remainingSec / 60;
                               long secs = remainingSec % 60;
+                              int reward = BASE_AFK_REWARD_SINS * mult;
 
-                              p.sendActionBar(Component.text("✦ AFK Mode Active ", NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD)
-                                      .append(Component.text("| Next +2 Sins in ", NamedTextColor.GRAY).decoration(TextDecoration.BOLD, false))
+                              p.sendActionBar(Component.text("✦ AFK Mode (" + mult + "x) ", NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD)
+                                      .append(Component.text("| Next +" + reward + " Sins in ", NamedTextColor.GRAY).decoration(TextDecoration.BOLD, false))
                                       .append(Component.text(String.format("%d:%02d", mins, secs), NamedTextColor.GOLD, TextDecoration.BOLD)));
 
                               if (elapsed >= fiveMinutesMs) {
                                   afkSinceMs.put(id, now);
-                                  prof.sins += AFK_REWARD_SINS;
+                                  prof.sins += reward;
                                   saveAllData();
                                   p.playSound(p.getLocation(), Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 0.8f, 1.4f);
                                   p.sendMessage(Component.text("✦ You earned ", NamedTextColor.LIGHT_PURPLE)
-                                          .append(Component.text("+" + AFK_REWARD_SINS + " Sins", NamedTextColor.GOLD, TextDecoration.BOLD))
-                                          .append(Component.text(" for AFKing! (Total: " + prof.sins + " Sins)", NamedTextColor.LIGHT_PURPLE)));
+                                          .append(Component.text("+" + reward + " Sins", NamedTextColor.GOLD, TextDecoration.BOLD))
+                                          .append(Component.text(" (" + mult + "x rank bonus) for AFKing! (Total: " + prof.sins + " Sins)", NamedTextColor.LIGHT_PURPLE)));
                               }
                           } else {
                               long lastActive = lastPassiveSinMs.computeIfAbsent(id, k -> now);
                               if (now - lastActive >= fiveMinutesMs) {
                                   lastPassiveSinMs.put(id, now);
-                                  prof.sins += ACTIVE_PLAY_REWARD_SINS;
+                                  int reward = BASE_ACTIVE_PLAY_REWARD_SINS * mult;
+                                  prof.sins += reward;
                                   saveAllData();
                                   p.sendMessage(Component.text("✦ You earned ", NamedTextColor.LIGHT_PURPLE)
-                                          .append(Component.text("+" + ACTIVE_PLAY_REWARD_SINS + " Sin", NamedTextColor.GOLD, TextDecoration.BOLD))
-                                          .append(Component.text(" for playing on Strud SMP! (Total: " + prof.sins + " Sins)", NamedTextColor.LIGHT_PURPLE)));
+                                          .append(Component.text("+" + reward + " Sins", NamedTextColor.GOLD, TextDecoration.BOLD))
+                                          .append(Component.text(" (" + mult + "x rank bonus) for playing! (Total: " + prof.sins + " Sins)", NamedTextColor.LIGHT_PURPLE)));
                               }
                           }
                       }
                   }, 40L, 40L);
 
                   Bukkit.getScheduler().runTaskTimer(this, this::saveAllData, 2400L, 2400L);
-
-                  getLogger().info("StrudSMPCore v1.1.0 enabled! /sinshop, /afk, and Sin rewards active.");
+                  getLogger().info("StrudSMPCore v1.2.0 enabled with StrudsRanks Sin multipliers!");
               }
 
               @Override
@@ -262,7 +263,18 @@ jobs:
                   saveAllData();
               }
 
-              // ==================== DONUTECONOMY & STRUDSSPAWNERS INTEGRATION ====================
+              private int getSinMultiplier(UUID uuid) {
+                  Plugin ranks = Bukkit.getPluginManager().getPlugin("StrudsRanks");
+                  if (ranks != null && ranks.isEnabled()) {
+                      try {
+                          Method m = ranks.getClass().getMethod("getSinMultiplier", UUID.class);
+                          Object res = m.invoke(ranks, uuid);
+                          if (res instanceof Integer mult && mult >= 1) return mult;
+                      } catch (Exception ignored) {}
+                  }
+                  return 1;
+              }
+
               private long getEconomyBalance(UUID uuid) {
                   Plugin eco = Bukkit.getPluginManager().getPlugin("DonutEconomy");
                   if (eco != null && eco.isEnabled()) {
@@ -333,7 +345,6 @@ jobs:
                   return s.replaceAll("0+$", "").replaceAll("\\.$", "");
               }
 
-              // ==================== COMMANDS ====================
               @Override
               public boolean onCommand(@NotNull CommandSender sender, @NotNull Command command, @NotNull String label, @NotNull String[] args) {
                   String cmd = command.getName().toLowerCase(Locale.ROOT);
@@ -385,7 +396,6 @@ jobs:
                   return true;
               }
 
-              // ==================== /AFK SYSTEM ====================
               private void toggleAfk(Player player) {
                   UUID id = player.getUniqueId();
                   if (afkSinceMs.remove(id) != null) {
@@ -393,12 +403,14 @@ jobs:
                       player.sendActionBar(Component.empty());
                       player.sendMessage(Component.text("You are no longer AFK.", NamedTextColor.YELLOW));
                   } else {
+                      int mult = getSinMultiplier(id);
+                      int reward = BASE_AFK_REWARD_SINS * mult;
                       afkSinceMs.put(id, System.currentTimeMillis());
                       afkAnchorLoc.put(id, player.getLocation().clone());
                       player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_CHIME, 0.8f, 1.2f);
                       player.sendMessage(Component.text("✦ You are now AFK! You will earn ", NamedTextColor.LIGHT_PURPLE)
-                              .append(Component.text("2 Sins every 5 minutes", NamedTextColor.GOLD, TextDecoration.BOLD))
-                              .append(Component.text(". Move or type /afk to exit.", NamedTextColor.LIGHT_PURPLE)));
+                              .append(Component.text(reward + " Sins every 5 minutes", NamedTextColor.GOLD, TextDecoration.BOLD))
+                              .append(Component.text(" (" + mult + "x rank rate). Move or type /afk to exit.", NamedTextColor.LIGHT_PURPLE)));
                   }
               }
 
@@ -426,7 +438,6 @@ jobs:
                   }
               }
 
-              // ==================== GUI: /SINSHOP ====================
               public void openSinShop(Player player, String filter, int page) {
                   List<SpawnerOffer> filtered = new ArrayList<>();
                   for (SpawnerOffer offer : ALL_OFFERS) {
@@ -441,16 +452,15 @@ jobs:
 
                   shopViews.put(player.getUniqueId(), new ShopViewState(filter, safePage));
                   PlayerProfile prof = getProfile(player.getUniqueId());
+                  int mult = getSinMultiplier(player.getUniqueId());
 
                   Inventory inv = Bukkit.createInventory(null, 27, Component.text(TITLE_SIN_SHOP));
 
-                  // Top Row Levers (Slots 3, 4, 5)
                   inv.setItem(3, makeLever("All Spawners", filter.equals("ALL"), "ALL"));
                   inv.setItem(4, makeLever("Hostile Mobs", filter.equals("HOSTILE"), "HOSTILE"));
                   inv.setItem(5, makeLever("Special & Passive", filter.equals("SPECIAL") || filter.equals("PASSIVE"),
                           filter.equals("SPECIAL") ? "PASSIVE" : "SPECIAL"));
 
-                  // Middle Row Spawners (Slots 9..17)
                   int start = safePage * perPage;
                   int end = Math.min(start + perPage, filtered.size());
                   for (int i = start; i < end; i++) {
@@ -481,13 +491,14 @@ jobs:
                       inv.setItem(slot, icon);
                   }
 
-                  // Bottom Row Navigation & Balance Info
                   if (safePage > 0) {
                       inv.setItem(18, makeBtn(Material.ARROW, "Previous Page", List.of("Page " + safePage + " of " + maxPages), "SIN_PAGE", String.valueOf(safePage - 1)));
                   }
 
-                  inv.setItem(22, makeBtn(Material.AMETHYST_SHARD, "Your Sins: " + prof.sins,
-                          List.of("Earn +2 Sins every 5m with /afk", "Earn +1 Sin every 5m while playing", "Earn +5 Sins per player kill"), "NONE", null));
+                  inv.setItem(22, makeBtn(Material.AMETHYST_SHARD, "Your Sins: " + prof.sins + " (" + mult + "x Rate)",
+                          List.of("Earn +" + (BASE_AFK_REWARD_SINS * mult) + " Sins every 5m with /afk",
+                                  "Earn +" + (BASE_ACTIVE_PLAY_REWARD_SINS * mult) + " Sins every 5m while playing",
+                                  "Earn +" + (BASE_KILL_REWARD_SINS * mult) + " Sins per player kill"), "NONE", null));
 
                   if (safePage < maxPages - 1) {
                       inv.setItem(26, makeBtn(Material.ARROW, "Next Page", List.of("Page " + (safePage + 2) + " of " + maxPages), "SIN_PAGE", String.valueOf(safePage + 1)));
@@ -513,7 +524,6 @@ jobs:
                   return lever;
               }
 
-              // ==================== GUI 1: STRUD SMP MAIN HUB ====================
               public void openMainHub(Player player) {
                   Inventory inv = Bukkit.createInventory(null, 54, Component.text(TITLE_HUB));
                   fillBorder(inv, Material.GRAY_STAINED_GLASS_PANE);
@@ -531,7 +541,7 @@ jobs:
                   inv.setItem(42, makeBtn(Material.AMETHYST_SHARD, "Sin Shop", List.of("Buy spawners for 2,500 Sins each!", "Your Sins: " + getProfile(player.getUniqueId()).sins), "CMD", "sinshop"));
 
                   inv.setItem(47, makeBtn(Material.CHEST, "Sell", List.of("Open the item sell menu (/sell)"), "CMD", "sell"));
-                  inv.setItem(48, makeBtn(Material.COMPASS, "Teleport", List.of("Send TPA & TPAHere requests"), "SOON", "Teleport"));
+                  inv.setItem(48, makeBtn(Material.COMPASS, "Teleport", List.of("Send TPA & TPAHere requests (/tpa)"), "CMD", "tpa"));
                   inv.setItem(49, makeBtn(Material.NETHER_STAR, "Leaderboards", List.of("View richest players (/baltop)"), "CMD", "baltop"));
                   inv.setItem(50, makeBtn(Material.BOOK, "Stats", List.of("View player kills, deaths, balance, playtime & Sins"), "OPEN_STATS", null));
                   inv.setItem(51, makeBtn(Material.COMPARATOR, "Settings", List.of("Customize Chat, PvP, Visuals, Mob Spawns & more"), "OPEN_SETTINGS", null));
@@ -539,7 +549,6 @@ jobs:
                   player.openInventory(inv);
               }
 
-              // ==================== GUI 2: PLAYER STATS LIST ====================
               public void openStatsList(Player player) {
                   PlayerProfile viewerProf = getProfile(player.getUniqueId());
                   Inventory inv = Bukkit.createInventory(null, 54, Component.text(TITLE_STATS_LIST));
@@ -616,7 +625,6 @@ jobs:
                   viewer.openInventory(inv);
               }
 
-              // ==================== GUI 3: SETTINGS CATEGORIES ====================
               public void openSettingsMain(Player player) {
                   Inventory inv = Bukkit.createInventory(null, 36, Component.text(TITLE_SETTINGS));
                   fillBorder(inv, Material.GRAY_STAINED_GLASS_PANE);
@@ -701,7 +709,6 @@ jobs:
                   player.openInventory(inv);
               }
 
-              // ==================== INVENTORY CLICK HANDLER ====================
               @EventHandler
               public void onInventoryClick(InventoryClickEvent event) {
                   if (!(event.getWhoClicked() instanceof Player player)) return;
@@ -826,7 +833,6 @@ jobs:
                   }
               }
 
-              // ==================== CHAT INPUT FOR ADDING PLAYER TO STATS ====================
               @EventHandler(priority = EventPriority.LOWEST)
               public void onChat(AsyncChatEvent event) {
                   Player player = event.getPlayer();
@@ -854,7 +860,6 @@ jobs:
                   });
               }
 
-              // ==================== PROXIMITY MOB SPAWN & PHANTOM CONTROL ====================
               @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
               public void onCreatureSpawn(CreatureSpawnEvent event) {
                   CreatureSpawnEvent.SpawnReason reason = event.getSpawnReason();
@@ -911,7 +916,6 @@ jobs:
                   return list;
               }
 
-              // ==================== DESTROY PEARL ON DEATH & PVP KILL SIN REWARD ====================
               @EventHandler
               public void onPlayerDeath(PlayerDeathEvent event) {
                   Player dead = event.getEntity();
@@ -920,15 +924,17 @@ jobs:
 
                   Player killer = dead.getKiller();
                   if (killer != null && !killer.equals(dead)) {
+                      int mult = getSinMultiplier(killer.getUniqueId());
+                      int reward = BASE_KILL_REWARD_SINS * mult;
                       PlayerProfile killerProf = getProfile(killer.getUniqueId());
                       killerProf.kills++;
-                      killerProf.sins += KILL_REWARD_SINS;
+                      killerProf.sins += reward;
                       saveAllData();
 
                       killer.playSound(killer.getLocation(), Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 1f, 1.3f);
                       killer.sendMessage(Component.text("✦ You earned ", NamedTextColor.LIGHT_PURPLE)
-                              .append(Component.text("+" + KILL_REWARD_SINS + " Sins", NamedTextColor.GOLD, TextDecoration.BOLD))
-                              .append(Component.text(" for slaying " + dead.getName() + "! (Total: " + killerProf.sins + " Sins)", NamedTextColor.LIGHT_PURPLE)));
+                              .append(Component.text("+" + reward + " Sins", NamedTextColor.GOLD, TextDecoration.BOLD))
+                              .append(Component.text(" (" + mult + "x rank bonus) for slaying " + dead.getName() + "! (Total: " + killerProf.sins + " Sins)", NamedTextColor.LIGHT_PURPLE)));
                   }
 
                   if (deadProf.getBool("destroy_pearl_death", false)) {
@@ -969,7 +975,6 @@ jobs:
                   saveAllData();
               }
 
-              // ==================== HELPERS & PERSISTENCE ====================
               private void fillBorder(Inventory inv, Material pane) {
                   ItemStack filler = makeBtn(pane, " ", List.of(), null, null);
                   for (int i = 0; i < inv.getSize(); i++) {
@@ -1147,5 +1152,5 @@ jobs:
       - name: Upload Plugin JAR
         uses: actions/upload-artifact@v4
         with:
-          name: StrudSMPCore-1.1.0
-          path: target/StrudSMPCore-1.1.0.jar
+          name: StrudSMPCore-1.2.0
+          path: target/StrudSMPCore-1.2.0.jar
