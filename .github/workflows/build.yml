@@ -22,8 +22,8 @@ jobs:
           version: 1.0.0
           main: com.strudsen.core.StrudSMPCore
           api-version: '1.21'
-          description: Strud SMP Main Menu, Player Stats Directory, and Full Settings System
-          softdepend: [StrudsHomes, StrudsRTP, StrudsCombat, Vault]
+          description: Strud SMP Main Menu, Player Stats Directory, Sins Currency, and Settings System
+          softdepend: [DonutEconomy, StrudsHomes, StrudsRTP, StrudsCombat]
           commands:
             settings:
               description: Opens the Strud SMP Settings menu
@@ -38,6 +38,14 @@ jobs:
             sinshop:
               description: Opens the Sin Shop
               usage: /sinshop
+            sins:
+              description: Admin command to manage player Sins
+              usage: /sins <give|take|set> <player> <amount>
+              permission: strudsmp.admin
+          permissions:
+            strudsmp.admin:
+              description: Manage Sins and admin core features
+              default: op
           EOF
 
           cat << 'EOF' > pom.xml
@@ -114,7 +122,6 @@ jobs:
           import org.bukkit.event.entity.EntityDeathEvent;
           import org.bukkit.event.entity.PlayerDeathEvent;
           import org.bukkit.event.inventory.InventoryClickEvent;
-          import org.bukkit.event.player.PlayerJoinEvent;
           import org.bukkit.event.player.PlayerQuitEvent;
           import org.bukkit.event.player.PlayerSwapHandItemsEvent;
           import org.bukkit.inventory.Inventory;
@@ -123,17 +130,15 @@ jobs:
           import org.bukkit.inventory.meta.SkullMeta;
           import org.bukkit.persistence.PersistentDataContainer;
           import org.bukkit.persistence.PersistentDataType;
+          import org.bukkit.plugin.Plugin;
           import org.bukkit.plugin.java.JavaPlugin;
           import org.bukkit.potion.PotionEffect;
           import org.bukkit.potion.PotionEffectType;
-          import org.bukkit.scoreboard.Criteria;
-          import org.bukkit.scoreboard.DisplaySlot;
-          import org.bukkit.scoreboard.Objective;
-          import org.bukkit.scoreboard.Scoreboard;
           import org.jetbrains.annotations.NotNull;
 
           import java.io.File;
           import java.io.IOException;
+          import java.lang.reflect.Method;
           import java.util.*;
 
           public class StrudSMPCore extends JavaPlugin implements CommandExecutor, Listener {
@@ -159,31 +164,27 @@ jobs:
                   this.dataFile = new File(getDataFolder(), "playerdata.yml");
                   loadAllData();
 
-                  for (String cmd : List.of("settings", "menu", "stats", "sinshop")) {
+                  for (String cmd : List.of("settings", "menu", "stats", "sinshop", "sins")) {
                       if (getCommand(cmd) != null) {
                           getCommand(cmd).setExecutor(this);
                       }
                   }
                   getServer().getPluginManager().registerEvents(this, this);
 
-                  // Periodic task for Night Vision, Playtime tracking, and Live Scoreboard
+                  // Night Vision maintenance (does NOT touch DonutEconomy's SidebarManager scoreboard)
                   Bukkit.getScheduler().runTaskTimer(this, () -> {
                       for (Player p : Bukkit.getOnlinePlayers()) {
                           PlayerProfile prof = getProfile(p.getUniqueId());
-                          prof.playtimeSeconds += 2;
-
                           if (prof.getBool("night_vision", false)) {
                               p.addPotionEffect(new PotionEffect(PotionEffectType.NIGHT_VISION, 400, 0, true, false, false));
                           }
-
-                          updateScoreboard(p, prof);
                       }
                   }, 40L, 40L);
 
                   // Auto-save every 2 minutes
                   Bukkit.getScheduler().runTaskTimer(this, this::saveAllData, 2400L, 2400L);
 
-                  getLogger().info("StrudSMPCore enabled! /menu, /settings, and /stats active.");
+                  getLogger().info("StrudSMPCore enabled and linked with DonutEconomy!");
               }
 
               @Override
@@ -191,14 +192,96 @@ jobs:
                   saveAllData();
               }
 
+              // ==================== DONUTECONOMY INTEGRATION ====================
+              private long getEconomyBalance(UUID uuid) {
+                  Plugin eco = Bukkit.getPluginManager().getPlugin("DonutEconomy");
+                  if (eco != null && eco.isEnabled()) {
+                      try {
+                          Method m = eco.getClass().getMethod("getBalance", UUID.class);
+                          Object res = m.invoke(eco, uuid);
+                          if (res instanceof Long bal) return bal;
+                      } catch (Exception ignored) {}
+
+                      File balFile = new File(eco.getDataFolder(), "balances.yml");
+                      if (balFile.exists()) {
+                          YamlConfiguration yml = YamlConfiguration.loadConfiguration(balFile);
+                          return yml.getLong(uuid.toString(), eco.getConfig().getLong("starting-balance", 100L));
+                      }
+                  }
+                  return 0L;
+              }
+
+              private long getEconomyPlaytimeSeconds(OfflinePlayer target) {
+                  Plugin eco = Bukkit.getPluginManager().getPlugin("DonutEconomy");
+                  if (eco != null) {
+                      File ptFile = new File(eco.getDataFolder(), "playtime.yml");
+                      if (ptFile.exists()) {
+                          YamlConfiguration yml = YamlConfiguration.loadConfiguration(ptFile);
+                          long saved = yml.getLong(target.getUniqueId().toString(), -1L);
+                          if (saved >= 0) return saved;
+                      }
+                  }
+                  if (target.hasPlayedBefore() || target.isOnline()) {
+                      return target.getStatistic(Statistic.PLAY_ONE_MINUTE) / 20L;
+                  }
+                  return 0L;
+              }
+
+              private String formatMoney(long amount) {
+                  if (amount >= 1_000_000_000L) return "$" + trim(amount / 1_000_000_000.0) + "B";
+                  if (amount >= 1_000_000L) return "$" + trim(amount / 1_000_000.0) + "M";
+                  if (amount >= 1_000L) return "$" + trim(amount / 1_000.0) + "K";
+                  return "$" + amount;
+              }
+
+              private String trim(double d) {
+                  String s = String.format(Locale.US, "%.2f", d);
+                  return s.replaceAll("0+$", "").replaceAll("\\.$", "");
+              }
+
+              // ==================== COMMANDS ====================
               @Override
               public boolean onCommand(@NotNull CommandSender sender, @NotNull Command command, @NotNull String label, @NotNull String[] args) {
+                  String cmd = command.getName().toLowerCase(Locale.ROOT);
+
+                  if (cmd.equals("sins")) {
+                      if (!sender.hasPermission("strudsmp.admin")) {
+                          sender.sendMessage(Component.text("No permission.", NamedTextColor.RED));
+                          return true;
+                      }
+                      if (args.length != 3) {
+                          sender.sendMessage(Component.text("Usage: /sins <give|take|set> <player> <amount>", NamedTextColor.YELLOW));
+                          return true;
+                      }
+                      OfflinePlayer target = Bukkit.getOfflinePlayer(args[1]);
+                      int amt;
+                      try {
+                          amt = Integer.parseInt(args[2]);
+                      } catch (NumberFormatException e) {
+                          sender.sendMessage(Component.text("Invalid number.", NamedTextColor.RED));
+                          return true;
+                      }
+                      PlayerProfile prof = getProfile(target.getUniqueId());
+                      switch (args[0].toLowerCase(Locale.ROOT)) {
+                          case "give" -> prof.sins = Math.max(0, prof.sins + amt);
+                          case "take" -> prof.sins = Math.max(0, prof.sins - amt);
+                          case "set" -> prof.sins = Math.max(0, amt);
+                          default -> {
+                              sender.sendMessage(Component.text("Usage: /sins <give|take|set> <player> <amount>", NamedTextColor.YELLOW));
+                              return true;
+                          }
+                      }
+                      saveAllData();
+                      sender.sendMessage(Component.text(target.getName() + " now has " + prof.sins + " Sins.", NamedTextColor.GREEN));
+                      return true;
+                  }
+
                   if (!(sender instanceof Player player)) {
                       sender.sendMessage(Component.text("Only players can open Strud SMP menus.", NamedTextColor.RED));
                       return true;
                   }
 
-                  switch (command.getName().toLowerCase()) {
+                  switch (cmd) {
                       case "settings" -> openSettingsMain(player);
                       case "menu" -> openMainHub(player);
                       case "stats" -> openStatsList(player);
@@ -224,23 +307,23 @@ jobs:
                   Inventory inv = Bukkit.createInventory(null, 54, Component.text(TITLE_HUB));
                   fillBorder(inv, Material.GRAY_STAINED_GLASS_PANE);
 
-                  // Left column (slots 11, 16, 20, 25, 29, 34, 38) & Right column matching Screenshot 1
+                  // Left & Right columns matching Screenshot 1, wired directly to DonutEconomy & Struds plugins
                   inv.setItem(11, makeBtn(Material.RED_BED, "Homes", List.of("Manage and teleport to your saved homes"), "CMD", "home"));
                   inv.setItem(15, makeBtn(Material.ENDER_PEARL, "RTP", List.of("Randomly teleport far from spawn"), "CMD", "rtp"));
 
-                  inv.setItem(20, makeBtn(Material.GOLD_INGOT, "Auction", List.of("Browse and bid on player auctions"), "SOON", "Auction"));
+                  inv.setItem(20, makeBtn(Material.GOLD_INGOT, "Auction", List.of("Browse and bid on player auctions (/ah)"), "CMD", "ah"));
                   inv.setItem(24, makeBtn(Material.DIAMOND_SWORD, "RTP Queue", List.of("Queue up to RTP with another player"), "CMD", "rtpqueue"));
 
-                  inv.setItem(29, makeBtn(Material.EMERALD, "Quick Buy", List.of("Instant item & block shop"), "SOON", "Quick Buy"));
+                  inv.setItem(29, makeBtn(Material.EMERALD, "Quick Buy", List.of("Open the Strud SMP server shop (/shop)"), "CMD", "shop"));
                   inv.setItem(33, makeBtn(Material.PLAYER_HEAD, "Friends", List.of("Manage your Strud SMP friends list"), "SOON", "Friends"));
 
-                  inv.setItem(38, makeBtn(Material.PAPER, "Orders", List.of("Create and fill item buy orders"), "SOON", "Orders"));
+                  inv.setItem(38, makeBtn(Material.PAPER, "Orders", List.of("Place and fill buy orders (/orders)"), "CMD", "orders"));
                   inv.setItem(42, makeBtn(Material.AMETHYST_SHARD, "Sin Shop", List.of("Spend your Sins on exclusive items & perks", "Your Sins: " + getProfile(player.getUniqueId()).sins), "CMD", "sinshop"));
 
-                  inv.setItem(47, makeBtn(Material.CHEST, "Sell", List.of("Sell items for balance"), "SOON", "Sell"));
+                  inv.setItem(47, makeBtn(Material.CHEST, "Sell", List.of("Open the item sell menu (/sell)"), "CMD", "sell"));
                   inv.setItem(48, makeBtn(Material.COMPASS, "Teleport", List.of("Send TPA & TPAHere requests"), "SOON", "Teleport"));
-                  inv.setItem(49, makeBtn(Material.NETHER_STAR, "Leaderboards", List.of("View top Strud SMP players"), "SOON", "Leaderboards"));
-                  inv.setItem(50, makeBtn(Material.BOOK, "Stats", List.of("View player kills, deaths, playtime & Sins"), "OPEN_STATS", null));
+                  inv.setItem(49, makeBtn(Material.NETHER_STAR, "Leaderboards", List.of("View richest players (/baltop)"), "CMD", "baltop"));
+                  inv.setItem(50, makeBtn(Material.BOOK, "Stats", List.of("View player kills, deaths, balance, playtime & Sins"), "OPEN_STATS", null));
                   inv.setItem(51, makeBtn(Material.COMPARATOR, "Settings", List.of("Customize Chat, PvP, Visuals, Mob Spawns & more"), "OPEN_SETTINGS", null));
 
                   player.openInventory(inv);
@@ -252,7 +335,6 @@ jobs:
                   Inventory inv = Bukkit.createInventory(null, 54, Component.text(TITLE_STATS_LIST));
                   fillBorder(inv, Material.BLACK_STAINED_GLASS_PANE);
 
-                  // Always include viewer first + all tracked players
                   LinkedHashSet<String> names = new LinkedHashSet<>();
                   names.add(player.getName());
                   names.addAll(viewerProf.trackedStatsPlayers);
@@ -283,7 +365,6 @@ jobs:
                       inv.setItem(slots[idx++], head);
                   }
 
-                  // "+ Add Player to List" button
                   inv.setItem(43, makeBtn(Material.LIME_DYE, "+ Add Player to List",
                           List.of("Click to type a player's name in chat", "and add them to your stats list."), "ADD_STATS_PLAYER", null));
 
@@ -295,19 +376,18 @@ jobs:
                   OfflinePlayer target = Bukkit.getOfflinePlayer(targetName);
                   PlayerProfile prof = getProfile(target.getUniqueId());
 
-                  // Pull live Bukkit statistics if player has played
                   int kills = prof.kills;
                   int deaths = prof.deaths;
                   int mobKills = prof.mobKills;
-                  long playtimeSec = prof.playtimeSeconds;
 
                   if (target.hasPlayedBefore() || target.isOnline()) {
                       kills = Math.max(kills, target.getStatistic(Statistic.PLAYER_KILLS));
                       deaths = Math.max(deaths, target.getStatistic(Statistic.DEATHS));
                       mobKills = Math.max(mobKills, target.getStatistic(Statistic.MOB_KILLS));
-                      playtimeSec = Math.max(playtimeSec, target.getStatistic(Statistic.PLAY_ONE_MINUTE) / 20L);
                   }
 
+                  long playtimeSec = getEconomyPlaytimeSeconds(target);
+                  long balance = getEconomyBalance(target.getUniqueId());
                   double kd = (deaths == 0) ? kills : ((double) kills / deaths);
 
                   Inventory inv = Bukkit.createInventory(null, 36, Component.text(TITLE_STATS_VIEW + targetName));
@@ -316,7 +396,7 @@ jobs:
                   inv.setItem(10, makeBtn(Material.DIAMOND_SWORD, "Kills: " + kills, List.of("K/D Ratio: " + String.format("%.2f", kd)), "NONE", null));
                   inv.setItem(11, makeBtn(Material.SKELETON_SKULL, "Deaths: " + deaths, List.of("Total player deaths"), "NONE", null));
                   inv.setItem(12, makeBtn(Material.CLOCK, "Overall Playtime", List.of(formatDuration(playtimeSec)), "NONE", null));
-                  inv.setItem(13, makeBtn(Material.EMERALD, "Balance: $" + String.format("%,.2f", prof.balance), List.of("Current Strud SMP balance"), "NONE", null));
+                  inv.setItem(13, makeBtn(Material.EMERALD, "Balance: " + formatMoney(balance), List.of("Live DonutEconomy balance"), "NONE", null));
                   inv.setItem(14, makeBtn(Material.AMETHYST_SHARD, "Sins: " + prof.sins, List.of("Currency for /sinshop"), "NONE", null));
                   inv.setItem(15, makeBtn(Material.ZOMBIE_HEAD, "Mobs Killed: " + mobKills, List.of("Total hostile & passive mobs slain"), "NONE", null));
                   inv.setItem(16, makeBtn(Material.GRASS_BLOCK, "Blocks Placed: " + prof.blocksPlaced, List.of("Total blocks placed"), "NONE", null));
@@ -338,7 +418,7 @@ jobs:
                   inv.setItem(24, makeBtn(Material.SPYGLASS, "Visuals", List.of("Configure visual effects & clean screen options"), "CAT", "VISUALS"));
 
                   inv.setItem(29, makeBtn(Material.TRIPWIRE_HOOK, "Privacy", List.of("Configure TPA, payments & randomized coords"), "CAT", "PRIVACY"));
-                  inv.setItem(33, makeBtn(Material.PAPER, "Scoreboard", List.of("Toggle sidebar scoreboard & displayed stats"), "CAT", "SCOREBOARD"));
+                  inv.setItem(33, makeBtn(Material.PAPER, "Scoreboard", List.of("Toggle your DonutEconomy sidebar display"), "CAT", "SCOREBOARD"));
 
                   inv.setItem(31, makeBtn(Material.PAPER, "General", List.of("Mob Spawns, Phantom Spawning, Night Vision & more"), "CAT", "GENERAL"));
 
@@ -380,7 +460,7 @@ jobs:
                       case "VISUALS" -> {
                           inv.setItem(11, makeToggle(Material.GOLDEN_CARROT, "Night Vision", prof.getBool("night_vision", false), "VISUALS", "night_vision"));
                           inv.setItem(13, makeToggle(Material.GLOWSTONE_DUST, "Minimal Particles", prof.getBool("minimal_particles", false), "VISUALS", "minimal_particles"));
-                          inv.setItem(15, makeToggle(Material.SPYGLASS, "Hide Scoreboard Header", prof.getBool("hide_sb_header", false), "VISUALS", "hide_sb_header"));
+                          inv.setItem(15, makeToggle(Material.SPYGLASS, "Hide Scoreboard", !prof.getBool("sb_enabled", true), "VISUALS", "toggle_sidebar_bridge"));
                       }
                       case "PRIVACY" -> {
                           inv.setItem(11, makeCycle(Material.ENDER_PEARL, "Teleport Requests", prof.getStr("tp_requests", "Anyone"), "PRIVACY", "tp_requests"));
@@ -390,11 +470,11 @@ jobs:
                           inv.setItem(15, makeToggle(Material.TRIPWIRE_HOOK, "Private Transactions", prof.getBool("private_transactions", true), "PRIVACY", "private_transactions"));
                       }
                       case "SCOREBOARD" -> {
-                          inv.setItem(10, makeToggle(Material.PAPER, "Scoreboard", prof.getBool("sb_enabled", true), "SCOREBOARD", "sb_enabled"));
-                          inv.setItem(11, makeToggle(Material.EMERALD, "Show Money", prof.getBool("sb_money", true), "SCOREBOARD", "sb_money"));
-                          inv.setItem(12, makeToggle(Material.AMETHYST_SHARD, "Show Sins", prof.getBool("sb_sins", true), "SCOREBOARD", "sb_sins"));
-                          inv.setItem(13, makeToggle(Material.DIAMOND_SWORD, "Show Kills", prof.getBool("sb_kills", true), "SCOREBOARD", "sb_kills"));
-                          inv.setItem(14, makeToggle(Material.SKELETON_SKULL, "Show Deaths", prof.getBool("sb_deaths", true), "SCOREBOARD", "sb_deaths"));
+                          // Bridges directly to DonutEconomy's /sidebar command so they never conflict
+                          inv.setItem(11, makeToggle(Material.PAPER, "Sidebar Display (/sidebar)", prof.getBool("sb_enabled", true), "SCOREBOARD", "toggle_sidebar_bridge"));
+                          inv.setItem(12, makeToggle(Material.EMERALD, "Show Money", prof.getBool("sb_money", true), "SCOREBOARD", "sb_money"));
+                          inv.setItem(13, makeToggle(Material.AMETHYST_SHARD, "Show Sins", prof.getBool("sb_sins", true), "SCOREBOARD", "sb_sins"));
+                          inv.setItem(14, makeToggle(Material.DIAMOND_SWORD, "Show Kills", prof.getBool("sb_kills", true), "SCOREBOARD", "sb_kills"));
                           inv.setItem(15, makeToggle(Material.CLOCK, "Show Playtime", prof.getBool("sb_playtime", true), "SCOREBOARD", "sb_playtime"));
                       }
                       case "GENERAL" -> {
@@ -459,6 +539,16 @@ jobs:
                           String cat = parts[0];
                           String key = parts[1];
                           PlayerProfile prof = getProfile(player.getUniqueId());
+
+                          if (key.equals("toggle_sidebar_bridge")) {
+                              boolean next = !prof.getBool("sb_enabled", true);
+                              prof.booleans.put("sb_enabled", next);
+                              player.performCommand("sidebar");
+                              saveAllData();
+                              openSettingsCategory(player, cat);
+                              return;
+                          }
+
                           boolean next = !prof.getBool(key, true);
                           prof.booleans.put(key, next);
 
@@ -469,7 +559,6 @@ jobs:
                                   player.removePotionEffect(PotionEffectType.NIGHT_VISION);
                               }
                           }
-                          updateScoreboard(player, prof);
                           saveAllData();
                           openSettingsCategory(player, cat);
                       }
@@ -527,12 +616,11 @@ jobs:
                   if (reason != CreatureSpawnEvent.SpawnReason.NATURAL
                           && reason != CreatureSpawnEvent.SpawnReason.REINFORCEMENTS
                           && reason != CreatureSpawnEvent.SpawnReason.PATROL) {
-                      return; // Allow spawners, spawn eggs, and custom plugins
+                      return;
                   }
 
                   Location loc = event.getLocation();
 
-                  // Phantom Spawning check
                   if (event.getEntity() instanceof Phantom) {
                       List<Player> nearby = getNearbyPlayers(loc, 128.0);
                       if (!nearby.isEmpty()) {
@@ -550,8 +638,6 @@ jobs:
                       }
                   }
 
-                  // Hostile Mob Spawns check: if ANY player within 128 blocks has Mob Spawns ON, allow spawn;
-                  // if ALL nearby players have Mob Spawns OFF, cancel spawn regardless of difficulty.
                   if (event.getEntity() instanceof Monster) {
                       List<Player> nearby = getNearbyPlayers(loc, 128.0);
                       if (!nearby.isEmpty()) {
@@ -620,50 +706,9 @@ jobs:
               }
 
               @EventHandler
-              public void onJoin(PlayerJoinEvent event) {
-                  Player p = event.getPlayer();
-                  PlayerProfile prof = getProfile(p.getUniqueId());
-                  updateScoreboard(p, prof);
-              }
-
-              @EventHandler
               public void onQuit(PlayerQuitEvent event) {
                   awaitingStatsAdd.remove(event.getPlayer().getUniqueId());
                   saveAllData();
-              }
-
-              // ==================== LIVE SCOREBOARD ====================
-              private void updateScoreboard(Player player, PlayerProfile prof) {
-                  if (!prof.getBool("sb_enabled", true)) {
-                      player.setScoreboard(Bukkit.getScoreboardManager().getMainScoreboard());
-                      return;
-                  }
-
-                  Scoreboard sb = Bukkit.getScoreboardManager().getNewScoreboard();
-                  Objective obj = sb.registerNewObjective("strudsmp", Criteria.DUMMY,
-                          Component.text("Strud SMP", NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD));
-                  obj.setDisplaySlot(DisplaySlot.SIDEBAR);
-
-                  int line = 10;
-                  obj.getScore(" ").setScore(line--);
-                  if (prof.getBool("sb_money", true)) {
-                      obj.getScore("§a$ §fMoney: §a$" + String.format("%,.0f", prof.balance)).setScore(line--);
-                  }
-                  if (prof.getBool("sb_sins", true)) {
-                      obj.getScore("§d✦ §fSins: §d" + prof.sins).setScore(line--);
-                  }
-                  if (prof.getBool("sb_kills", true)) {
-                      obj.getScore("§c⚔ §fKills: §c" + prof.kills).setScore(line--);
-                  }
-                  if (prof.getBool("sb_deaths", true)) {
-                      obj.getScore("§4☠ §fDeaths: §4" + prof.deaths).setScore(line--);
-                  }
-                  if (prof.getBool("sb_playtime", true)) {
-                      obj.getScore("§e⌚ §fPlaytime: §e" + formatDuration(prof.playtimeSeconds)).setScore(line--);
-                  }
-                  obj.getScore("  ").setScore(line);
-
-                  player.setScoreboard(sb);
               }
 
               // ==================== HELPERS & PERSISTENCE ====================
@@ -727,8 +772,10 @@ jobs:
               }
 
               private String formatDuration(long totalSeconds) {
-                  long hours = totalSeconds / 3600;
+                  long days = totalSeconds / 86400;
+                  long hours = (totalSeconds % 86400) / 3600;
                   long minutes = (totalSeconds % 3600) / 60;
+                  if (days > 0) return days + "d " + hours + "h " + minutes + "m";
                   return hours + "h " + minutes + "m";
               }
 
@@ -754,8 +801,6 @@ jobs:
                           prof.mobKills = sec.getInt("mobKills", 0);
                           prof.blocksPlaced = sec.getLong("blocksPlaced", 0);
                           prof.blocksBroken = sec.getLong("blocksBroken", 0);
-                          prof.playtimeSeconds = sec.getLong("playtimeSeconds", 0);
-                          prof.balance = sec.getDouble("balance", 0.0);
                           prof.sins = sec.getInt("sins", 0);
                           prof.trackedStatsPlayers.addAll(sec.getStringList("trackedStatsPlayers"));
 
@@ -782,8 +827,6 @@ jobs:
                       dataConfig.set(base + ".mobKills", p.mobKills);
                       dataConfig.set(base + ".blocksPlaced", p.blocksPlaced);
                       dataConfig.set(base + ".blocksBroken", p.blocksBroken);
-                      dataConfig.set(base + ".playtimeSeconds", p.playtimeSeconds);
-                      dataConfig.set(base + ".balance", p.balance);
                       dataConfig.set(base + ".sins", p.sins);
                       dataConfig.set(base + ".trackedStatsPlayers", new ArrayList<>(p.trackedStatsPlayers));
 
@@ -803,8 +846,6 @@ jobs:
                   int mobKills = 0;
                   long blocksPlaced = 0;
                   long blocksBroken = 0;
-                  long playtimeSeconds = 0;
-                  double balance = 0.0;
                   int sins = 0;
                   final LinkedHashSet<String> trackedStatsPlayers = new LinkedHashSet<>();
                   final Map<String, Boolean> booleans = new HashMap<>();
