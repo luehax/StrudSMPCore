@@ -19,10 +19,10 @@ jobs:
 
           cat << 'EOF' > src/main/resources/plugin.yml
           name: StrudSMPCore
-          version: 1.2.0
+          version: 1.2.1
           main: com.strudsen.core.StrudSMPCore
           api-version: '1.21'
-          description: Strud SMP Main Menu, Player Stats, Rank-Multiplied Sins, /sinshop, /afk, and Settings
+          description: Strud SMP Main Menu, Player Stats, Rank-Multiplied Sins, /afk, and Settings
           softdepend: [DonutEconomy, StrudsSpawners, StrudsHomes, StrudsRTP, StrudsCombat, StrudsTPA, StrudsRanks]
           commands:
             settings:
@@ -36,9 +36,8 @@ jobs:
               description: Opens the Strud SMP Player Stats directory
               usage: /stats
             sinshop:
-              description: Opens the Sin Shop to buy spawners with Sins
+              description: Legacy Sin Shop command (overridden by StrudsSinShop)
               usage: /sinshop
-              aliases: [shardshop, sins]
             afk:
               description: Toggle AFK mode to earn Sins every 5 minutes
               usage: /afk
@@ -59,7 +58,7 @@ jobs:
               <modelVersion>4.0.0</modelVersion>
               <groupId>com.strudsen</groupId>
               <artifactId>StrudSMPCore</artifactId>
-              <version>1.2.0</version>
+              <version>1.2.1</version>
               <packaging>jar</packaging>
               <properties>
                   <maven.compiler.source>21</maven.compiler.source>
@@ -191,6 +190,29 @@ jobs:
                       new SpawnerOffer(EntityType.CHICKEN, "PASSIVE")
               );
 
+              // ==================== PUBLIC SINS API FOR STRUDSSINSHOP & STORE ====================
+
+              public long getSins(UUID uuid) {
+                  return getProfile(uuid).sins;
+              }
+
+              public void setSins(UUID uuid, long amount) {
+                  PlayerProfile prof = getProfile(uuid);
+                  prof.sins = (int) Math.max(0L, Math.min(Integer.MAX_VALUE, amount));
+                  saveAllData();
+              }
+
+              public void addSins(UUID uuid, long amount) {
+                  setSins(uuid, getSins(uuid) + amount);
+              }
+
+              public boolean takeSins(UUID uuid, long amount) {
+                  long current = getSins(uuid);
+                  if (amount < 0 || current < amount) return false;
+                  setSins(uuid, current - amount);
+                  return true;
+              }
+
               @Override
               public void onEnable() {
                   this.actionKey = new NamespacedKey(this, "action");
@@ -232,30 +254,28 @@ jobs:
 
                               if (elapsed >= fiveMinutesMs) {
                                   afkSinceMs.put(id, now);
-                                  prof.sins += reward;
-                                  saveAllData();
+                                  addSins(id, reward);
                                   p.playSound(p.getLocation(), Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 0.8f, 1.4f);
                                   p.sendMessage(Component.text("✦ You earned ", NamedTextColor.LIGHT_PURPLE)
                                           .append(Component.text("+" + reward + " Sins", NamedTextColor.GOLD, TextDecoration.BOLD))
-                                          .append(Component.text(" (" + mult + "x rank bonus) for AFKing! (Total: " + prof.sins + " Sins)", NamedTextColor.LIGHT_PURPLE)));
+                                          .append(Component.text(" (" + mult + "x rank bonus) for AFKing! (Total: " + getSins(id) + " Sins)", NamedTextColor.LIGHT_PURPLE)));
                               }
                           } else {
                               long lastActive = lastPassiveSinMs.computeIfAbsent(id, k -> now);
                               if (now - lastActive >= fiveMinutesMs) {
                                   lastPassiveSinMs.put(id, now);
                                   int reward = BASE_ACTIVE_PLAY_REWARD_SINS * mult;
-                                  prof.sins += reward;
-                                  saveAllData();
+                                  addSins(id, reward);
                                   p.sendMessage(Component.text("✦ You earned ", NamedTextColor.LIGHT_PURPLE)
                                           .append(Component.text("+" + reward + " Sins", NamedTextColor.GOLD, TextDecoration.BOLD))
-                                          .append(Component.text(" (" + mult + "x rank bonus) for playing! (Total: " + prof.sins + " Sins)", NamedTextColor.LIGHT_PURPLE)));
+                                          .append(Component.text(" (" + mult + "x rank bonus) for playing! (Total: " + getSins(id) + " Sins)", NamedTextColor.LIGHT_PURPLE)));
                               }
                           }
                       }
                   }, 40L, 40L);
 
                   Bukkit.getScheduler().runTaskTimer(this, this::saveAllData, 2400L, 2400L);
-                  getLogger().info("StrudSMPCore v1.2.0 enabled with StrudsRanks Sin multipliers!");
+                  getLogger().info("StrudSMPCore v1.2.1 enabled with live Sins API sync!");
               }
 
               @Override
@@ -366,18 +386,16 @@ jobs:
                           sender.sendMessage(Component.text("Invalid number.", NamedTextColor.RED));
                           return true;
                       }
-                      PlayerProfile prof = getProfile(target.getUniqueId());
                       switch (args[0].toLowerCase(Locale.ROOT)) {
-                          case "give" -> prof.sins = Math.max(0, prof.sins + amt);
-                          case "take" -> prof.sins = Math.max(0, prof.sins - amt);
-                          case "set" -> prof.sins = Math.max(0, amt);
+                          case "give" -> addSins(target.getUniqueId(), amt);
+                          case "take" -> setSins(target.getUniqueId(), getSins(target.getUniqueId()) - amt);
+                          case "set" -> setSins(target.getUniqueId(), amt);
                           default -> {
                               sender.sendMessage(Component.text("Usage: /givesins <give|take|set> <player> <amount>", NamedTextColor.YELLOW));
                               return true;
                           }
                       }
-                      saveAllData();
-                      sender.sendMessage(Component.text(target.getName() + " now has " + prof.sins + " Sins.", NamedTextColor.GREEN));
+                      sender.sendMessage(Component.text(target.getName() + " now has " + getSins(target.getUniqueId()) + " Sins.", NamedTextColor.GREEN));
                       return true;
                   }
 
@@ -451,7 +469,7 @@ jobs:
                   int safePage = Math.max(0, Math.min(page, maxPages - 1));
 
                   shopViews.put(player.getUniqueId(), new ShopViewState(filter, safePage));
-                  PlayerProfile prof = getProfile(player.getUniqueId());
+                  long currentSins = getSins(player.getUniqueId());
                   int mult = getSinMultiplier(player.getUniqueId());
 
                   Inventory inv = Bukkit.createInventory(null, 27, Component.text(TITLE_SIN_SHOP));
@@ -466,7 +484,7 @@ jobs:
                   for (int i = start; i < end; i++) {
                       SpawnerOffer offer = filtered.get(i);
                       int slot = 9 + (i - start);
-                      boolean canAfford = prof.sins >= SPAWNER_COST_SINS;
+                      boolean canAfford = currentSins >= SPAWNER_COST_SINS;
 
                       ItemStack icon = new ItemStack(Material.SPAWNER);
                       ItemMeta meta = icon.getItemMeta();
@@ -478,7 +496,7 @@ jobs:
                                           .append(Component.text("2,500 Sins", NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD))
                                           .decoration(TextDecoration.ITALIC, false),
                                   Component.text("Your Sins: ", NamedTextColor.GRAY)
-                                          .append(Component.text(prof.sins + " Sins", canAfford ? NamedTextColor.GREEN : NamedTextColor.RED))
+                                          .append(Component.text(currentSins + " Sins", canAfford ? NamedTextColor.GREEN : NamedTextColor.RED))
                                           .decoration(TextDecoration.ITALIC, false),
                                   Component.empty(),
                                   Component.text(canAfford ? "Click to purchase 1x Spawner!" : "Not enough Sins! Use /afk or PvP to earn more.",
@@ -495,7 +513,7 @@ jobs:
                       inv.setItem(18, makeBtn(Material.ARROW, "Previous Page", List.of("Page " + safePage + " of " + maxPages), "SIN_PAGE", String.valueOf(safePage - 1)));
                   }
 
-                  inv.setItem(22, makeBtn(Material.AMETHYST_SHARD, "Your Sins: " + prof.sins + " (" + mult + "x Rate)",
+                  inv.setItem(22, makeBtn(Material.AMETHYST_SHARD, "Your Sins: " + currentSins + " (" + mult + "x Rate)",
                           List.of("Earn +" + (BASE_AFK_REWARD_SINS * mult) + " Sins every 5m with /afk",
                                   "Earn +" + (BASE_ACTIVE_PLAY_REWARD_SINS * mult) + " Sins every 5m while playing",
                                   "Earn +" + (BASE_KILL_REWARD_SINS * mult) + " Sins per player kill"), "NONE", null));
@@ -538,7 +556,7 @@ jobs:
                   inv.setItem(33, makeBtn(Material.PLAYER_HEAD, "Friends", List.of("Manage your Strud SMP friends list"), "SOON", "Friends"));
 
                   inv.setItem(38, makeBtn(Material.PAPER, "Orders", List.of("Place and fill buy orders (/orders)"), "CMD", "orders"));
-                  inv.setItem(42, makeBtn(Material.AMETHYST_SHARD, "Sin Shop", List.of("Buy spawners for 2,500 Sins each!", "Your Sins: " + getProfile(player.getUniqueId()).sins), "CMD", "sinshop"));
+                  inv.setItem(42, makeBtn(Material.AMETHYST_SHARD, "Sin Shop", List.of("Buy spawners, tools & Sinner gear!", "Your Sins: " + getSins(player.getUniqueId())), "CMD", "sinshop"));
 
                   inv.setItem(47, makeBtn(Material.CHEST, "Sell", List.of("Open the item sell menu (/sell)"), "CMD", "sell"));
                   inv.setItem(48, makeBtn(Material.COMPASS, "Teleport", List.of("Send TPA & TPAHere requests (/tpa)"), "CMD", "tpa"));
@@ -758,15 +776,12 @@ jobs:
                       }
                       case "BUY_SPAWNER" -> {
                           if (target == null) return;
-                          PlayerProfile prof = getProfile(player.getUniqueId());
-                          if (prof.sins < SPAWNER_COST_SINS) {
+                          if (!takeSins(player.getUniqueId(), SPAWNER_COST_SINS)) {
                               player.playSound(player.getLocation(), Sound.ENTITY_VILLAGER_NO, 1f, 1f);
-                              player.sendMessage(Component.text("You need 2,500 Sins to buy this spawner! (You have " + prof.sins + " Sins)", NamedTextColor.RED));
+                              player.sendMessage(Component.text("You need 2,500 Sins to buy this spawner! (You have " + getSins(player.getUniqueId()) + " Sins)", NamedTextColor.RED));
                               return;
                           }
                           EntityType type = EntityType.valueOf(target);
-                          prof.sins -= SPAWNER_COST_SINS;
-                          saveAllData();
 
                           ItemStack spawner = buildSpawnerItemForPlayer(type, 1);
                           Map<Integer, ItemStack> leftover = player.getInventory().addItem(spawner);
@@ -777,7 +792,7 @@ jobs:
                           player.playSound(player.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 0.8f, 1.4f);
                           player.sendMessage(Component.text("Purchased ", NamedTextColor.GREEN)
                                   .append(Component.text("1x " + formatMobName(type) + " Spawner", NamedTextColor.GOLD, TextDecoration.BOLD))
-                                  .append(Component.text(" for 2,500 Sins! Remaining Sins: " + prof.sins, NamedTextColor.GREEN)));
+                                  .append(Component.text(" for 2,500 Sins! Remaining Sins: " + getSins(player.getUniqueId()), NamedTextColor.GREEN)));
 
                           ShopViewState st = shopViews.getOrDefault(player.getUniqueId(), new ShopViewState("ALL", 0));
                           openSinShop(player, st.filter, st.page);
@@ -928,13 +943,12 @@ jobs:
                       int reward = BASE_KILL_REWARD_SINS * mult;
                       PlayerProfile killerProf = getProfile(killer.getUniqueId());
                       killerProf.kills++;
-                      killerProf.sins += reward;
-                      saveAllData();
+                      addSins(killer.getUniqueId(), reward);
 
                       killer.playSound(killer.getLocation(), Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 1f, 1.3f);
                       killer.sendMessage(Component.text("✦ You earned ", NamedTextColor.LIGHT_PURPLE)
                               .append(Component.text("+" + reward + " Sins", NamedTextColor.GOLD, TextDecoration.BOLD))
-                              .append(Component.text(" (" + mult + "x rank bonus) for slaying " + dead.getName() + "! (Total: " + killerProf.sins + " Sins)", NamedTextColor.LIGHT_PURPLE)));
+                              .append(Component.text(" (" + mult + "x rank bonus) for slaying " + dead.getName() + "! (Total: " + getSins(killer.getUniqueId()) + " Sins)", NamedTextColor.LIGHT_PURPLE)));
                   }
 
                   if (deadProf.getBool("destroy_pearl_death", false)) {
@@ -1152,5 +1166,5 @@ jobs:
       - name: Upload Plugin JAR
         uses: actions/upload-artifact@v4
         with:
-          name: StrudSMPCore-1.2.0
-          path: target/StrudSMPCore-1.2.0.jar
+          name: StrudSMPCore-1.2.1
+          path: target/StrudSMPCore-1.2.1.jar
