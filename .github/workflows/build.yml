@@ -1114,7 +1114,7 @@ jobs:
                   // Allow player-triggered / farm / custom spawns
                   return switch (reason) {
                       case SPAWNER, TRIAL_SPAWNER, SPAWNER_EGG, EGG, DISPENSE_EGG,
-                           BREEDING, BUILD_SNOWMAN, BUILD_IRONGOLEM, BUILD_COPPERGOLEM,
+                           BREEDING, BUILD_SNOWMAN, BUILD_IRONGOLEM,
                            BUILD_WITHER, CURED, SHEARED, CUSTOM -> false;
                       default -> true; // Blocks NATURAL, ENDER_PEARL, MOUNT, JOCKEY, SLIME_SPLIT, NETHER_PORTAL, PATROL, REINFORCEMENTS, etc.
                   };
