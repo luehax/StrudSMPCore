@@ -538,3 +538,900 @@ jobs:
                           String name = target.getName() != null ? target.getName() : args[1];
                           if (!prof.friends.add(target.getUniqueId())) {
                               player.sendMessage(Component.text(name + " is already on your friends list!", NamedTextColor.YELLOW));
+                              return;
+                          }
+                          saveAllData();
+                          playUiSound(player, Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 0.8f, 1.3f);
+                          player.sendMessage(Component.text("Added ", NamedTextColor.GREEN)
+                                  .append(Component.text(name, NamedTextColor.GOLD, TextDecoration.BOLD))
+                                  .append(Component.text(" to your friends list!", NamedTextColor.GREEN)));
+                      }
+                      case "remove", "del" -> {
+                          if (args.length < 2) {
+                              player.sendMessage(Component.text("Usage: /friend remove <player>", NamedTextColor.YELLOW));
+                              return;
+                          }
+                          OfflinePlayer target = Bukkit.getOfflinePlayer(args[1]);
+                          String name = target.getName() != null ? target.getName() : args[1];
+                          if (!prof.friends.remove(target.getUniqueId())) {
+                              player.sendMessage(Component.text(name + " is not on your friends list.", NamedTextColor.RED));
+                              return;
+                          }
+                          saveAllData();
+                          player.sendMessage(Component.text("Removed " + name + " from your friends list.", NamedTextColor.YELLOW));
+                      }
+                      default -> player.sendMessage(Component.text("Usage: /friend <add|remove|list> [player]", NamedTextColor.YELLOW));
+                  }
+              }
+
+              public void openFriendsGui(Player player) {
+                  PlayerProfile prof = getProfile(player.getUniqueId());
+                  Inventory inv = Bukkit.createInventory(null, 54, Component.text(TITLE_FRIENDS));
+                  fillBorder(inv, Material.GRAY_STAINED_GLASS_PANE);
+
+                  int[] innerSlots = {
+                          10, 11, 12, 13, 14, 15, 16,
+                          19, 20, 21, 22, 23, 24, 25,
+                          28, 29, 30, 31, 32, 33, 34
+                  };
+                  for (int s : innerSlots) inv.setItem(s, null);
+
+                  int idx = 0;
+                  for (UUID friendId : new ArrayList<>(prof.friends)) {
+                      if (idx >= innerSlots.length) break;
+                      OfflinePlayer fp = Bukkit.getOfflinePlayer(friendId);
+                      String fname = fp.getName() != null ? fp.getName() : friendId.toString().substring(0, 8);
+                      boolean online = fp.isOnline();
+
+                      ItemStack skull = new ItemStack(Material.PLAYER_HEAD);
+                      ItemMeta meta = skull.getItemMeta();
+                      if (meta instanceof SkullMeta sm) {
+                          sm.setOwningPlayer(fp);
+                          sm.displayName(Component.text(fname, online ? NamedTextColor.GREEN : NamedTextColor.GRAY, TextDecoration.BOLD)
+                                  .decoration(TextDecoration.ITALIC, false));
+                          sm.lore(List.of(
+                                  Component.text(online ? "● Online" : "○ Offline", online ? NamedTextColor.GREEN : NamedTextColor.DARK_GRAY)
+                                          .decoration(TextDecoration.ITALIC, false),
+                                  Component.empty(),
+                                  Component.text("Click to remove friend", NamedTextColor.RED).decoration(TextDecoration.ITALIC, false)
+                          ));
+                          sm.getPersistentDataContainer().set(actionKey, PersistentDataType.STRING, "REMOVE_FRIEND");
+                          sm.getPersistentDataContainer().set(targetKey, PersistentDataType.STRING, friendId.toString());
+                          skull.setItemMeta(sm);
+                      }
+                      inv.setItem(innerSlots[idx++], skull);
+                  }
+
+                  inv.setItem(48, makeBtn(Material.EMERALD, "Add a Friend",
+                          List.of("Type /friend add <player> in chat", "Friends bypass Friends-Only TPA & Pay privacy"), "NONE", null));
+                  inv.setItem(50, makeBtn(Material.ARROW, "Back to Strud SMP", List.of("Return to main menu"), "OPEN_HUB", null));
+
+                  player.openInventory(inv);
+              }
+
+              // ==================== AFK ====================
+
+              private void toggleAfk(Player player) {
+                  UUID id = player.getUniqueId();
+                  if (afkSinceMs.remove(id) != null) {
+                      afkAnchorLoc.remove(id);
+                      player.sendActionBar(Component.empty());
+                      player.sendMessage(Component.text("You are no longer AFK.", NamedTextColor.YELLOW));
+                  } else {
+                      int mult = getSinMultiplier(id);
+                      int reward = BASE_AFK_REWARD_SINS * mult;
+                      afkSinceMs.put(id, System.currentTimeMillis());
+                      afkAnchorLoc.put(id, player.getLocation().clone());
+                      playUiSound(player, Sound.BLOCK_NOTE_BLOCK_CHIME, 0.8f, 1.2f);
+                      player.sendMessage(Component.text("✦ You are now AFK! You will earn ", NamedTextColor.LIGHT_PURPLE)
+                              .append(Component.text(reward + " Sins every 5 minutes", NamedTextColor.GOLD, TextDecoration.BOLD))
+                              .append(Component.text(" (" + mult + "x rank rate). Move or type /afk to exit.", NamedTextColor.LIGHT_PURPLE)));
+                  }
+              }
+
+              @EventHandler(ignoreCancelled = true)
+              public void onPlayerMove(PlayerMoveEvent event) {
+                  Player player = event.getPlayer();
+                  UUID id = player.getUniqueId();
+                  Location anchor = afkAnchorLoc.get(id);
+                  if (anchor == null) return;
+
+                  if (event.getTo().getWorld() != anchor.getWorld() || event.getTo().distanceSquared(anchor) > 2.25) {
+                      afkSinceMs.remove(id);
+                      afkAnchorLoc.remove(id);
+                      player.sendActionBar(Component.empty());
+                      player.sendMessage(Component.text("You moved and exited AFK mode.", NamedTextColor.YELLOW));
+                  }
+              }
+
+              @EventHandler
+              public void onSwapHand(PlayerSwapHandItemsEvent event) {
+                  Player player = event.getPlayer();
+                  if (player.isSneaking()) {
+                      event.setCancelled(true);
+                      openMainHub(player);
+                  }
+              }
+
+              // ==================== SIN SHOP ====================
+
+              public void openSinShop(Player player, String filter, int page) {
+                  List<SpawnerOffer> filtered = new ArrayList<>();
+                  for (SpawnerOffer offer : ALL_OFFERS) {
+                      if (filter.equals("ALL") || offer.category.equals(filter)) {
+                          filtered.add(offer);
+                      }
+                  }
+
+                  int perPage = 9;
+                  int maxPages = Math.max(1, (int) Math.ceil((double) filtered.size() / perPage));
+                  int safePage = Math.max(0, Math.min(page, maxPages - 1));
+
+                  shopViews.put(player.getUniqueId(), new ShopViewState(filter, safePage));
+                  long currentSins = getSins(player.getUniqueId());
+                  int mult = getSinMultiplier(player.getUniqueId());
+
+                  Inventory inv = Bukkit.createInventory(null, 27, Component.text(TITLE_SIN_SHOP));
+
+                  inv.setItem(3, makeLever("All Spawners", filter.equals("ALL"), "ALL"));
+                  inv.setItem(4, makeLever("Hostile Mobs", filter.equals("HOSTILE"), "HOSTILE"));
+                  inv.setItem(5, makeLever("Special & Passive", filter.equals("SPECIAL") || filter.equals("PASSIVE"),
+                          filter.equals("SPECIAL") ? "PASSIVE" : "SPECIAL"));
+
+                  int start = safePage * perPage;
+                  int end = Math.min(start + perPage, filtered.size());
+                  for (int i = start; i < end; i++) {
+                      SpawnerOffer offer = filtered.get(i);
+                      int slot = 9 + (i - start);
+                      boolean canAfford = currentSins >= SPAWNER_COST_SINS;
+
+                      ItemStack icon = new ItemStack(Material.SPAWNER);
+                      ItemMeta meta = icon.getItemMeta();
+                      if (meta != null) {
+                          meta.displayName(Component.text(formatMobName(offer.type) + " Spawner", NamedTextColor.GOLD, TextDecoration.BOLD)
+                                  .decoration(TextDecoration.ITALIC, false));
+                          meta.lore(List.of(
+                                  Component.text("Price: ", NamedTextColor.GRAY)
+                                          .append(Component.text("2,500 Sins", NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD))
+                                          .decoration(TextDecoration.ITALIC, false),
+                                  Component.text("Your Sins: ", NamedTextColor.GRAY)
+                                          .append(Component.text(currentSins + " Sins", canAfford ? NamedTextColor.GREEN : NamedTextColor.RED))
+                                          .decoration(TextDecoration.ITALIC, false),
+                                  Component.empty(),
+                                  Component.text(canAfford ? "Click to purchase 1x Spawner!" : "Not enough Sins! Use /afk or PvP to earn more.",
+                                          canAfford ? NamedTextColor.GREEN : NamedTextColor.RED).decoration(TextDecoration.ITALIC, false)
+                          ));
+                          meta.getPersistentDataContainer().set(actionKey, PersistentDataType.STRING, "BUY_SPAWNER");
+                          meta.getPersistentDataContainer().set(targetKey, PersistentDataType.STRING, offer.type.name());
+                          icon.setItemMeta(meta);
+                      }
+                      inv.setItem(slot, icon);
+                  }
+
+                  if (safePage > 0) {
+                      inv.setItem(18, makeBtn(Material.ARROW, "Previous Page", List.of("Page " + safePage + " of " + maxPages), "SIN_PAGE", String.valueOf(safePage - 1)));
+                  }
+
+                  inv.setItem(22, makeBtn(Material.AMETHYST_SHARD, "Your Sins: " + currentSins + " (" + mult + "x Rate)",
+                          List.of("Earn +" + (BASE_AFK_REWARD_SINS * mult) + " Sins every 5m with /afk",
+                                  "Earn +" + (BASE_ACTIVE_PLAY_REWARD_SINS * mult) + " Sins every 5m while playing",
+                                  "Earn +" + (BASE_KILL_REWARD_SINS * mult) + " Sins per player kill"), "NONE", null));
+
+                  if (safePage < maxPages - 1) {
+                      inv.setItem(26, makeBtn(Material.ARROW, "Next Page", List.of("Page " + (safePage + 2) + " of " + maxPages), "SIN_PAGE", String.valueOf(safePage + 1)));
+                  }
+
+                  player.openInventory(inv);
+              }
+
+              private ItemStack makeLever(String label, boolean active, String filterValue) {
+                  ItemStack lever = new ItemStack(Material.LEVER);
+                  ItemMeta meta = lever.getItemMeta();
+                  if (meta != null) {
+                      meta.displayName(Component.text(label, active ? NamedTextColor.GREEN : NamedTextColor.YELLOW, TextDecoration.BOLD)
+                              .decoration(TextDecoration.ITALIC, false));
+                      meta.lore(List.of(
+                              Component.text(active ? "Currently Selected" : "Click to filter spawners", active ? NamedTextColor.GREEN : NamedTextColor.GRAY)
+                                      .decoration(TextDecoration.ITALIC, false)
+                      ));
+                      meta.getPersistentDataContainer().set(actionKey, PersistentDataType.STRING, "SIN_FILTER");
+                      meta.getPersistentDataContainer().set(targetKey, PersistentDataType.STRING, filterValue);
+                      lever.setItemMeta(meta);
+                  }
+                  return lever;
+              }
+
+              // ==================== HUB & STATS ====================
+
+              public void openMainHub(Player player) {
+                  Inventory inv = Bukkit.createInventory(null, 54, Component.text(TITLE_HUB));
+                  fillBorder(inv, Material.GRAY_STAINED_GLASS_PANE);
+
+                  inv.setItem(11, makeBtn(Material.RED_BED, "Homes", List.of("Manage and teleport to your saved homes"), "CMD", "home"));
+                  inv.setItem(15, makeBtn(Material.ENDER_PEARL, "RTP", List.of("Randomly teleport far from spawn"), "CMD", "rtp"));
+
+                  inv.setItem(20, makeBtn(Material.GOLD_INGOT, "Auction", List.of("Browse and bid on player auctions (/ah)"), "CMD", "ah"));
+                  inv.setItem(24, makeBtn(Material.DIAMOND_SWORD, "RTP Queue", List.of("Queue up to RTP with another player"), "CMD", "rtpqueue"));
+
+                  inv.setItem(29, makeBtn(Material.EMERALD, "Quick Buy", List.of("Open the Strud SMP server shop (/shop)"), "CMD", "shop"));
+                  inv.setItem(33, makeBtn(Material.PLAYER_HEAD, "Friends", List.of("Manage your Strud SMP friends list (/friend)"), "OPEN_FRIENDS", null));
+
+                  inv.setItem(38, makeBtn(Material.PAPER, "Orders", List.of("Place and fill buy orders (/orders)"), "CMD", "orders"));
+                  inv.setItem(42, makeBtn(Material.AMETHYST_SHARD, "Sin Shop", List.of("Buy spawners, tools & Sinner gear!", "Your Sins: " + getSins(player.getUniqueId())), "CMD", "sinshop"));
+
+                  inv.setItem(47, makeBtn(Material.CHEST, "Sell", List.of("Open the item sell menu (/sell)"), "CMD", "sell"));
+                  inv.setItem(48, makeBtn(Material.COMPASS, "Teleport", List.of("Send TPA & TPAHere requests (/tpa)"), "CMD", "tpa"));
+                  inv.setItem(49, makeBtn(Material.NETHER_STAR, "Leaderboards", List.of("View richest players (/baltop)"), "CMD", "baltop"));
+                  inv.setItem(50, makeBtn(Material.BOOK, "Stats", List.of("View your stats (/stats or /stats <player>)"), "OPEN_MY_STATS", null));
+                  inv.setItem(51, makeBtn(Material.COMPARATOR, "Settings", List.of("Mob Spawns, TPA Privacy, Payments, Night Vision & Scoreboard"), "OPEN_SETTINGS", null));
+
+                  player.openInventory(inv);
+              }
+
+              public void openPlayerStatsDetail(Player viewer, String targetName) {
+                  Player onlineTarget = Bukkit.getPlayerExact(targetName);
+                  OfflinePlayer target = (onlineTarget != null) ? onlineTarget : Bukkit.getOfflinePlayer(targetName);
+                  String displayName = (target.getName() != null) ? target.getName() : targetName;
+                  PlayerProfile prof = getProfile(target.getUniqueId());
+
+                  int kills = prof.kills;
+                  int deaths = prof.deaths;
+                  int mobKills = prof.mobKills;
+
+                  if (target.hasPlayedBefore() || target.isOnline()) {
+                      kills = Math.max(kills, target.getStatistic(Statistic.PLAYER_KILLS));
+                      deaths = Math.max(deaths, target.getStatistic(Statistic.DEATHS));
+                      mobKills = Math.max(mobKills, target.getStatistic(Statistic.MOB_KILLS));
+                  }
+
+                  long playtimeSec = getEconomyPlaytimeSeconds(target);
+                  long balance = getEconomyBalance(target.getUniqueId());
+                  double kd = (deaths == 0) ? kills : ((double) kills / deaths);
+
+                  Inventory inv = Bukkit.createInventory(null, 36, Component.text(TITLE_STATS_VIEW + displayName));
+                  fillBorder(inv, Material.GRAY_STAINED_GLASS_PANE);
+
+                  inv.setItem(10, makeBtn(Material.DIAMOND_SWORD, "Kills: " + kills, List.of("K/D Ratio: " + String.format("%.2f", kd)), "NONE", null));
+                  inv.setItem(11, makeBtn(Material.SKELETON_SKULL, "Deaths: " + deaths, List.of("Total player deaths"), "NONE", null));
+                  inv.setItem(12, makeBtn(Material.CLOCK, "Overall Playtime", List.of(formatDuration(playtimeSec)), "NONE", null));
+                  inv.setItem(13, makeBtn(Material.EMERALD, "Balance: " + formatMoney(balance), List.of("Live StrudEconomy balance"), "NONE", null));
+                  inv.setItem(14, makeBtn(Material.AMETHYST_SHARD, "Sins: " + prof.sins, List.of("Currency for /sinshop"), "NONE", null));
+                  inv.setItem(15, makeBtn(Material.ZOMBIE_HEAD, "Mobs Killed: " + mobKills, List.of("Total hostile & passive mobs slain"), "NONE", null));
+                  inv.setItem(16, makeBtn(Material.GRASS_BLOCK, "Blocks Placed: " + prof.blocksPlaced, List.of("Total blocks placed"), "NONE", null));
+                  inv.setItem(22, makeBtn(Material.IRON_PICKAXE, "Blocks Broken: " + prof.blocksBroken, List.of("Total blocks mined/broken"), "NONE", null));
+
+                  inv.setItem(31, makeBtn(Material.ARROW, "Back to Strud SMP", List.of("Use /stats <player> to check anyone else"), "OPEN_HUB", null));
+                  viewer.openInventory(inv);
+              }
+
+              // ==================== REWORKED /SETTINGS GUI ====================
+
+              public void openSettingsMain(Player player) {
+                  PlayerProfile prof = getProfile(player.getUniqueId());
+                  Inventory inv = Bukkit.createInventory(null, 36, Component.text(TITLE_SETTINGS));
+                  fillBorder(inv, Material.GRAY_STAINED_GLASS_PANE);
+
+                  inv.setItem(10, makeToggle(Material.ZOMBIE_SPAWN_EGG, "Mob Spawns", prof.getBool("mob_spawns", true), "MAIN", "mob_spawns",
+                          List.of("Blocks ALL mobs (including Nether Ghasts, Hoglins & Endermites)", "within 192 blocks unless a nearby player has it ON")));
+                  inv.setItem(12, makeCycle(Material.ENDER_PEARL, "TPA Requests", prof.getStr("tp_requests", "Anyone"), "MAIN", "tp_requests",
+                          List.of("Controls who can send you /tpa requests")));
+                  inv.setItem(14, makeCycle(Material.EMERALD, "Allow Payments", prof.getStr("allow_payments", "Anyone"), "MAIN", "allow_payments",
+                          List.of("Controls who can send you /pay money")));
+                  inv.setItem(16, makeToggle(Material.GOLDEN_CARROT, "Night Vision", prof.getBool("night_vision", false), "MAIN", "night_vision",
+                          List.of("Permanent Night Vision effect")));
+
+                  inv.setItem(20, makeToggle(Material.PAPER, "Scoreboard", prof.getBool("sb_enabled", true), "MAIN", "toggle_sidebar_bridge",
+                          List.of("Show or hide your StrudEconomy sidebar")));
+                  inv.setItem(22, makeBtn(Material.TRIPWIRE_HOOK, "More Privacy & Chat",
+                          List.of("Configure TPAHere, DMs, Public Chat, Join & Death messages"), "CAT", "PRIVACY"));
+                  inv.setItem(24, makeBtn(Material.BELL, "Gameplay & Alerts",
+                          List.of("Configure Phantoms, Pearl Death, Pay Alerts & Sounds"), "CAT", "GAMEPLAY"));
+
+                  inv.setItem(31, makeBtn(Material.ARROW, "Back to Strud SMP", List.of("Return to main hub"), "OPEN_HUB", null));
+                  player.openInventory(inv);
+              }
+
+              public void openSettingsCategory(Player player, String cat) {
+                  PlayerProfile prof = getProfile(player.getUniqueId());
+                  String prettyTitle = cat.equals("PRIVACY") ? "Settings - Privacy & Chat" : "Settings - Gameplay & Alerts";
+                  Inventory inv = Bukkit.createInventory(null, 36, Component.text(prettyTitle));
+                  fillBorder(inv, Material.BLACK_STAINED_GLASS_PANE);
+
+                  if (cat.equals("PRIVACY")) {
+                      inv.setItem(10, makeCycle(Material.ENDER_PEARL, "TPA Requests", prof.getStr("tp_requests", "Anyone"), "PRIVACY", "tp_requests",
+                              List.of("Who can send /tpa to you")));
+                      inv.setItem(11, makeCycle(Material.ENDER_EYE, "TPAHere Requests", prof.getStr("tphere_requests", "Anyone"), "PRIVACY", "tphere_requests",
+                              List.of("Who can send /tpahere to you")));
+                      inv.setItem(12, makeCycle(Material.EMERALD, "Allow Payments", prof.getStr("allow_payments", "Anyone"), "PRIVACY", "allow_payments",
+                              List.of("Who can /pay you money")));
+                      inv.setItem(13, makeCycle(Material.WRITABLE_BOOK, "Private Messages", prof.getStr("private_messages", "Anyone"), "PRIVACY", "private_messages",
+                              List.of("Who can /msg or /tell you")));
+                      inv.setItem(14, makeToggle(Material.OAK_SIGN, "Public Chat", prof.getBool("public_chat", true), "PRIVACY", "public_chat",
+                              List.of("Show or hide global player chat")));
+                      inv.setItem(15, makeCycle(Material.OAK_DOOR, "Join/Leave Messages", prof.getStr("join_leave_messages", "Anyone"), "PRIVACY", "join_leave_messages",
+                              List.of("Whose join/quit messages you see")));
+                      inv.setItem(16, makeCycle(Material.SKELETON_SKULL, "Death Messages", prof.getStr("death_messages", "Anyone"), "PRIVACY", "death_messages",
+                              List.of("Whose death broadcasts you see")));
+                  } else {
+                      inv.setItem(10, makeToggle(Material.ZOMBIE_SPAWN_EGG, "Mob Spawns", prof.getBool("mob_spawns", true), "GAMEPLAY", "mob_spawns",
+                              List.of("Blocks all mobs within 192 blocks when OFF", "Turns ON automatically if a nearby player has it ON")));
+                      inv.setItem(11, makeToggle(Material.PHANTOM_MEMBRANE, "Phantom Spawning", prof.getBool("phantom_spawning", true), "GAMEPLAY", "phantom_spawning",
+                              List.of("Allow Phantoms to spawn around you at night")));
+                      inv.setItem(12, makeToggle(Material.GOLDEN_CARROT, "Night Vision", prof.getBool("night_vision", false), "GAMEPLAY", "night_vision",
+                              List.of("Toggle permanent Night Vision")));
+                      inv.setItem(13, makeToggle(Material.PAPER, "Scoreboard", prof.getBool("sb_enabled", true), "GAMEPLAY", "toggle_sidebar_bridge",
+                              List.of("Show or hide the sidebar scoreboard")));
+                      inv.setItem(14, makeToggle(Material.ENDER_PEARL, "Destroy Pearl on Death", prof.getBool("destroy_pearl_death", false), "GAMEPLAY", "destroy_pearl_death",
+                              List.of("Delete your active ender pearls when you die")));
+                      inv.setItem(15, makeToggle(Material.GOLD_INGOT, "Pay Alerts", prof.getBool("pay_alerts", true), "GAMEPLAY", "pay_alerts",
+                              List.of("Show chat alerts when someone pays you")));
+                      inv.setItem(16, makeToggle(Material.NOTE_BLOCK, "Server Sounds", prof.getBool("server_sounds", true), "GAMEPLAY", "server_sounds",
+                              List.of("Play UI click and reward sounds")));
+                  }
+
+                  inv.setItem(31, makeBtn(Material.ARROW, "Back", List.of("Return to Settings"), "OPEN_SETTINGS", null));
+                  player.openInventory(inv);
+              }
+
+              // ==================== GUI CLICK & DRAG PROTECTION ====================
+
+              @EventHandler
+              public void onInventoryDrag(InventoryDragEvent event) {
+                  String title = PlainTextComponentSerializer.plainText().serialize(event.getView().title());
+                  if (title.equals(TITLE_HUB) || title.startsWith(TITLE_SETTINGS)
+                          || title.startsWith(TITLE_STATS_VIEW) || title.equals(TITLE_SIN_SHOP)
+                          || title.equals(TITLE_FRIENDS)) {
+                      event.setCancelled(true);
+                  }
+              }
+
+              @EventHandler
+              public void onInventoryClick(InventoryClickEvent event) {
+                  if (!(event.getWhoClicked() instanceof Player player)) return;
+
+                  String title = PlainTextComponentSerializer.plainText().serialize(event.getView().title());
+                  if (!title.equals(TITLE_HUB) && !title.startsWith(TITLE_SETTINGS)
+                          && !title.startsWith(TITLE_STATS_VIEW)
+                          && !title.equals(TITLE_SIN_SHOP)
+                          && !title.equals(TITLE_FRIENDS)) {
+                      return;
+                  }
+
+                  event.setCancelled(true);
+                  if (event.getClickedInventory() != event.getView().getTopInventory()) return;
+
+                  ItemStack clicked = event.getCurrentItem();
+                  if (clicked == null || clicked.getType() == Material.AIR || !clicked.hasItemMeta()) return;
+
+                  PersistentDataContainer pdc = clicked.getItemMeta().getPersistentDataContainer();
+                  String action = pdc.get(actionKey, PersistentDataType.STRING);
+                  String target = pdc.get(targetKey, PersistentDataType.STRING);
+                  if (action == null) return;
+
+                  playUiSound(player, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
+
+                  switch (action) {
+                      case "CMD" -> {
+                          player.closeInventory();
+                          if (target != null) player.performCommand(target);
+                      }
+                      case "OPEN_HUB" -> openMainHub(player);
+                      case "OPEN_SETTINGS" -> openSettingsMain(player);
+                      case "OPEN_MY_STATS" -> openPlayerStatsDetail(player, player.getName());
+                      case "OPEN_FRIENDS" -> openFriendsGui(player);
+                      case "REMOVE_FRIEND" -> {
+                          if (target != null) {
+                              try {
+                                  UUID fid = UUID.fromString(target);
+                                  getProfile(player.getUniqueId()).friends.remove(fid);
+                                  saveAllData();
+                                  openFriendsGui(player);
+                              } catch (Exception ignored) {}
+                          }
+                      }
+                      case "SIN_FILTER" -> {
+                          if (target != null) openSinShop(player, target, 0);
+                      }
+                      case "SIN_PAGE" -> {
+                          ShopViewState st = shopViews.getOrDefault(player.getUniqueId(), new ShopViewState("ALL", 0));
+                          int nextPage = Integer.parseInt(target);
+                          openSinShop(player, st.filter, nextPage);
+                      }
+                      case "BUY_SPAWNER" -> {
+                          if (target == null) return;
+                          if (!takeSins(player.getUniqueId(), SPAWNER_COST_SINS)) {
+                              playUiSound(player, Sound.ENTITY_VILLAGER_NO, 1f, 1f);
+                              player.sendMessage(Component.text("You need 2,500 Sins to buy this spawner! (You have " + getSins(player.getUniqueId()) + " Sins)", NamedTextColor.RED));
+                              return;
+                          }
+                          EntityType type = EntityType.valueOf(target);
+
+                          ItemStack spawner = buildSpawnerItemForPlayer(type, 1);
+                          Map<Integer, ItemStack> leftover = player.getInventory().addItem(spawner);
+                          for (ItemStack rem : leftover.values()) {
+                              player.getWorld().dropItemNaturally(player.getLocation(), rem);
+                          }
+
+                          playUiSound(player, Sound.ENTITY_PLAYER_LEVELUP, 0.8f, 1.4f);
+                          player.sendMessage(Component.text("Purchased ", NamedTextColor.GREEN)
+                                  .append(Component.text("1x " + formatMobName(type) + " Spawner", NamedTextColor.GOLD, TextDecoration.BOLD))
+                                  .append(Component.text(" for 2,500 Sins! Remaining Sins: " + getSins(player.getUniqueId()), NamedTextColor.GREEN)));
+
+                          ShopViewState st = shopViews.getOrDefault(player.getUniqueId(), new ShopViewState("ALL", 0));
+                          openSinShop(player, st.filter, st.page);
+                      }
+                      case "CAT" -> {
+                          if (target != null) openSettingsCategory(player, target);
+                      }
+                      case "TOGGLE" -> {
+                          if (target == null) return;
+                          String[] parts = target.split(":", 2);
+                          String cat = parts[0];
+                          String key = parts[1];
+                          PlayerProfile prof = getProfile(player.getUniqueId());
+
+                          if (key.equals("toggle_sidebar_bridge")) {
+                              boolean next = !prof.getBool("sb_enabled", true);
+                              prof.booleans.put("sb_enabled", next);
+                              player.performCommand("sidebar");
+                              saveAllData();
+                              reopenSettingsView(player, cat);
+                              return;
+                          }
+
+                          boolean next = !prof.getBool(key, true);
+                          prof.booleans.put(key, next);
+
+                          if (key.equals("night_vision")) {
+                              if (next) {
+                                  player.addPotionEffect(new PotionEffect(PotionEffectType.NIGHT_VISION, 400, 0, true, false, false));
+                              } else {
+                                  player.removePotionEffect(PotionEffectType.NIGHT_VISION);
+                              }
+                          }
+                          saveAllData();
+                          reopenSettingsView(player, cat);
+                      }
+                      case "CYCLE" -> {
+                          if (target == null) return;
+                          String[] parts = target.split(":", 2);
+                          String cat = parts[0];
+                          String key = parts[1];
+                          PlayerProfile prof = getProfile(player.getUniqueId());
+                          String cur = prof.getStr(key, "Anyone");
+                          String next = switch (cur) {
+                              case "Anyone" -> "Friends/Followed";
+                              case "Friends/Followed" -> "OFF";
+                              default -> "Anyone";
+                          };
+                          prof.strings.put(key, next);
+                          saveAllData();
+                          reopenSettingsView(player, cat);
+                      }
+                  }
+              }
+
+              private void reopenSettingsView(Player player, String cat) {
+                  if (cat.equals("MAIN")) {
+                      openSettingsMain(player);
+                  } else {
+                      openSettingsCategory(player, cat);
+                  }
+              }
+
+              // ==================== PRIVACY & CHAT ENFORCEMENT ====================
+
+              @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+              public void onCommandPrivacy(PlayerCommandPreprocessEvent event) {
+                  String raw = event.getMessage().trim();
+                  if (!raw.startsWith("/")) return;
+                  String[] parts = raw.substring(1).split("\\s+");
+                  if (parts.length < 2) return;
+
+                  String label = parts[0].toLowerCase(Locale.ROOT);
+                  int colon = label.indexOf(':');
+                  if (colon >= 0) label = label.substring(colon + 1);
+
+                  Player sender = event.getPlayer();
+                  if (sender.isOp()) return;
+
+                  Player target = Bukkit.getPlayerExact(parts[1]);
+                  if (target == null || target.equals(sender)) return;
+
+                  switch (label) {
+                      case "tpa", "etpa" -> {
+                          if (!canReceiveTpa(sender.getUniqueId(), target.getUniqueId(), false)) {
+                              event.setCancelled(true);
+                              sender.sendMessage(Component.text(target.getName() + " is not accepting /tpa requests right now.", NamedTextColor.RED));
+                          }
+                      }
+                      case "tpahere", "etpahere" -> {
+                          if (!canReceiveTpa(sender.getUniqueId(), target.getUniqueId(), true)) {
+                              event.setCancelled(true);
+                              sender.sendMessage(Component.text(target.getName() + " is not accepting /tpahere requests right now.", NamedTextColor.RED));
+                          }
+                      }
+                      case "msg", "tell", "w", "whisper", "emsg", "etell", "ew", "ewhisper" -> {
+                          String dmMode = getProfile(target.getUniqueId()).getStr("private_messages", "Anyone");
+                          if (!passesPrivacyRule(target.getUniqueId(), sender.getUniqueId(), dmMode)) {
+                              event.setCancelled(true);
+                              sender.sendMessage(Component.text(target.getName() + " has private messages restricted.", NamedTextColor.RED));
+                          }
+                      }
+                  }
+              }
+
+              @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+              public void onPublicChat(AsyncChatEvent event) {
+                  event.viewers().removeIf(aud -> {
+                      if (aud instanceof Player viewer) {
+                          return !getProfile(viewer.getUniqueId()).getBool("public_chat", true);
+                      }
+                      return false;
+                  });
+              }
+
+              @EventHandler(priority = EventPriority.HIGH)
+              public void onJoinPrivacy(PlayerJoinEvent event) {
+                  Component joinMsg = event.joinMessage();
+                  if (joinMsg == null) return;
+                  event.joinMessage(null);
+                  UUID actor = event.getPlayer().getUniqueId();
+                  for (Player viewer : Bukkit.getOnlinePlayers()) {
+                      String mode = getProfile(viewer.getUniqueId()).getStr("join_leave_messages", "Anyone");
+                      if (passesPrivacyRule(viewer.getUniqueId(), actor, mode)) {
+                          viewer.sendMessage(joinMsg);
+                      }
+                  }
+              }
+
+              @EventHandler(priority = EventPriority.HIGH)
+              public void onQuitPrivacy(PlayerQuitEvent event) {
+                  Component quitMsg = event.quitMessage();
+                  if (quitMsg != null) {
+                      event.quitMessage(null);
+                      UUID actor = event.getPlayer().getUniqueId();
+                      for (Player viewer : Bukkit.getOnlinePlayers()) {
+                          if (viewer.equals(event.getPlayer())) continue;
+                          String mode = getProfile(viewer.getUniqueId()).getStr("join_leave_messages", "Anyone");
+                          if (passesPrivacyRule(viewer.getUniqueId(), actor, mode)) {
+                              viewer.sendMessage(quitMsg);
+                          }
+                      }
+                  }
+
+                  UUID id = event.getPlayer().getUniqueId();
+                  afkSinceMs.remove(id);
+                  afkAnchorLoc.remove(id);
+                  lastPassiveSinMs.remove(id);
+                  shopViews.remove(id);
+                  saveAllData();
+              }
+
+              // ==================== FIXED MOB SPAWN TOGGLE (GHASTS, HOGLINS, ENDERMITES & ALL MOBS) ====================
+
+              private boolean isBlockedSpawnReason(CreatureSpawnEvent.SpawnReason reason) {
+                  // Allow player-triggered / farm / custom spawns
+                  return switch (reason) {
+                      case SPAWNER, TRIAL_SPAWNER, SPAWNER_EGG, EGG, DISPENSE_EGG,
+                           BREEDING, BUILD_SNOWMAN, BUILD_IRONGOLEM, BUILD_COPPERGOLEM,
+                           BUILD_WITHER, CURED, SHEARED, CUSTOM -> false;
+                      default -> true; // Blocks NATURAL, ENDER_PEARL, MOUNT, JOCKEY, SLIME_SPLIT, NETHER_PORTAL, PATROL, REINFORCEMENTS, etc.
+                  };
+              }
+
+              private boolean shouldBlockSpawnAt(Location loc, EntityType type) {
+                  if (loc == null || loc.getWorld() == null) return false;
+                  // 192-block radius catches Ghasts and open-Nether Hoglin packs that spawn beyond 128 blocks
+                  List<Player> nearby = getNearbyPlayers(loc, 192.0);
+                  if (nearby.isEmpty()) return false;
+
+                  boolean anyHasMobsOn = false;
+                  for (Player p : nearby) {
+                      if (getProfile(p.getUniqueId()).getBool("mob_spawns", true)) {
+                          anyHasMobsOn = true;
+                          break;
+                      }
+                  }
+                  if (!anyHasMobsOn) return true;
+
+                  if (type == EntityType.PHANTOM) {
+                      for (Player p : nearby) {
+                          PlayerProfile prof = getProfile(p.getUniqueId());
+                          if (prof.getBool("mob_spawns", true) && prof.getBool("phantom_spawning", true)) {
+                              return false;
+                          }
+                      }
+                      return true;
+                  }
+                  return false;
+              }
+
+              @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+              public void onPreCreatureSpawn(PreCreatureSpawnEvent event) {
+                  if (!isBlockedSpawnReason(event.getReason())) return;
+                  if (shouldBlockSpawnAt(event.getSpawnLocation(), event.getType())) {
+                      event.setCancelled(true);
+                      event.setShouldAbortSpawn(true);
+                  }
+              }
+
+              @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+              public void onCreatureSpawn(CreatureSpawnEvent event) {
+                  if (!(event.getEntity() instanceof Mob)) return;
+                  if (!isBlockedSpawnReason(event.getSpawnReason())) return;
+                  if (shouldBlockSpawnAt(event.getLocation(), event.getEntityType())) {
+                      event.setCancelled(true);
+                  }
+              }
+
+              private List<Player> getNearbyPlayers(Location loc, double radius) {
+                  List<Player> list = new ArrayList<>();
+                  double r2 = radius * radius;
+                  for (Player p : loc.getWorld().getPlayers()) {
+                      if (p.getLocation().distanceSquared(loc) <= r2) {
+                          list.add(p);
+                      }
+                  }
+                  return list;
+              }
+
+              // ==================== DEATH, STATS & HELPERS ====================
+
+              @EventHandler
+              public void onPlayerDeath(PlayerDeathEvent event) {
+                  Player dead = event.getEntity();
+                  PlayerProfile deadProf = getProfile(dead.getUniqueId());
+                  deadProf.deaths++;
+
+                  Component deathMsg = event.deathMessage();
+                  if (deathMsg != null) {
+                      event.deathMessage(null);
+                      UUID actor = dead.getUniqueId();
+                      for (Player viewer : Bukkit.getOnlinePlayers()) {
+                          String mode = getProfile(viewer.getUniqueId()).getStr("death_messages", "Anyone");
+                          if (passesPrivacyRule(viewer.getUniqueId(), actor, mode)) {
+                              viewer.sendMessage(deathMsg);
+                          }
+                      }
+                  }
+
+                  Player killer = dead.getKiller();
+                  if (killer != null && !killer.equals(dead)) {
+                      int mult = getSinMultiplier(killer.getUniqueId());
+                      int reward = BASE_KILL_REWARD_SINS * mult;
+                      PlayerProfile killerProf = getProfile(killer.getUniqueId());
+                      killerProf.kills++;
+                      addSins(killer.getUniqueId(), reward);
+
+                      playUiSound(killer, Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 1f, 1.3f);
+                      killer.sendMessage(Component.text("✦ You earned ", NamedTextColor.LIGHT_PURPLE)
+                              .append(Component.text("+" + reward + " Sins", NamedTextColor.GOLD, TextDecoration.BOLD))
+                              .append(Component.text(" (" + mult + "x rank bonus) for slaying " + dead.getName() + "! (Total: " + getSins(killer.getUniqueId()) + " Sins)", NamedTextColor.LIGHT_PURPLE)));
+                  }
+
+                  if (deadProf.getBool("destroy_pearl_death", false)) {
+                      for (Entity e : dead.getWorld().getEntitiesByClass(EnderPearl.class)) {
+                          if (e instanceof EnderPearl pearl && dead.equals(pearl.getShooter())) {
+                              pearl.remove();
+                          }
+                      }
+                  }
+              }
+
+              @EventHandler
+              public void onMobKill(EntityDeathEvent event) {
+                  Player killer = event.getEntity().getKiller();
+                  if (killer != null && !(event.getEntity() instanceof Player)) {
+                      getProfile(killer.getUniqueId()).mobKills++;
+                  }
+              }
+
+              @EventHandler(ignoreCancelled = true)
+              public void onBlockPlace(BlockPlaceEvent event) {
+                  getProfile(event.getPlayer().getUniqueId()).blocksPlaced++;
+              }
+
+              @EventHandler(ignoreCancelled = true)
+              public void onBlockBreak(BlockBreakEvent event) {
+                  getProfile(event.getPlayer().getUniqueId()).blocksBroken++;
+              }
+
+              private void fillBorder(Inventory inv, Material pane) {
+                  ItemStack filler = makeBtn(pane, " ", List.of(), null, null);
+                  for (int i = 0; i < inv.getSize(); i++) {
+                      inv.setItem(i, filler);
+                  }
+              }
+
+              private ItemStack makeBtn(Material mat, String name, List<String> loreLines, String action, String target) {
+                  ItemStack item = new ItemStack(mat);
+                  ItemMeta meta = item.getItemMeta();
+                  if (meta != null) {
+                      meta.displayName(Component.text(name, NamedTextColor.GOLD).decoration(TextDecoration.ITALIC, false));
+                      if (!loreLines.isEmpty()) {
+                          List<Component> lore = new ArrayList<>();
+                          for (String l : loreLines) {
+                              lore.add(Component.text(l, NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false));
+                          }
+                          meta.lore(lore);
+                      }
+                      if (action != null) meta.getPersistentDataContainer().set(actionKey, PersistentDataType.STRING, action);
+                      if (target != null) meta.getPersistentDataContainer().set(targetKey, PersistentDataType.STRING, target);
+                      item.setItemMeta(meta);
+                  }
+                  return item;
+              }
+
+              private ItemStack makeToggle(Material mat, String label, boolean state, String cat, String key, List<String> extraLore) {
+                  ItemStack item = new ItemStack(mat);
+                  ItemMeta meta = item.getItemMeta();
+                  if (meta != null) {
+                      Component title = Component.text(label + ": ", NamedTextColor.WHITE)
+                              .append(Component.text(state ? "ON" : "OFF", state ? NamedTextColor.GREEN : NamedTextColor.RED, TextDecoration.BOLD))
+                              .decoration(TextDecoration.ITALIC, false);
+                      meta.displayName(title);
+                      List<Component> lore = new ArrayList<>();
+                      for (String l : extraLore) {
+                          lore.add(Component.text(l, NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false));
+                      }
+                      lore.add(Component.text("Click to toggle", NamedTextColor.YELLOW).decoration(TextDecoration.ITALIC, false));
+                      meta.lore(lore);
+                      meta.getPersistentDataContainer().set(actionKey, PersistentDataType.STRING, "TOGGLE");
+                      meta.getPersistentDataContainer().set(targetKey, PersistentDataType.STRING, cat + ":" + key);
+                      item.setItemMeta(meta);
+                  }
+                  return item;
+              }
+
+              private ItemStack makeCycle(Material mat, String label, String value, String cat, String key, List<String> extraLore) {
+                  ItemStack item = new ItemStack(mat);
+                  ItemMeta meta = item.getItemMeta();
+                  if (meta != null) {
+                      NamedTextColor valColor = value.equals("OFF") ? NamedTextColor.RED : (value.equals("Anyone") ? NamedTextColor.GREEN : NamedTextColor.YELLOW);
+                      Component title = Component.text(label + ": ", NamedTextColor.WHITE)
+                              .append(Component.text(value, valColor, TextDecoration.BOLD))
+                              .decoration(TextDecoration.ITALIC, false);
+                      meta.displayName(title);
+                      List<Component> lore = new ArrayList<>();
+                      for (String l : extraLore) {
+                          lore.add(Component.text(l, NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false));
+                      }
+                      lore.add(Component.text("Click to cycle (Anyone / Friends / OFF)", NamedTextColor.YELLOW).decoration(TextDecoration.ITALIC, false));
+                      meta.lore(lore);
+                      meta.getPersistentDataContainer().set(actionKey, PersistentDataType.STRING, "CYCLE");
+                      meta.getPersistentDataContainer().set(targetKey, PersistentDataType.STRING, cat + ":" + key);
+                      item.setItemMeta(meta);
+                  }
+                  return item;
+              }
+
+              private String formatMobName(EntityType type) {
+                  String[] parts = type.name().toLowerCase(Locale.ROOT).split("_");
+                  StringBuilder sb = new StringBuilder();
+                  for (String p : parts) {
+                      if (!p.isEmpty()) sb.append(Character.toUpperCase(p.charAt(0))).append(p.substring(1)).append(" ");
+                  }
+                  return sb.toString().trim();
+              }
+
+              private String formatDuration(long totalSeconds) {
+                  long days = totalSeconds / 86400;
+                  long hours = (totalSeconds % 86400) / 3600;
+                  long minutes = (totalSeconds % 3600) / 60;
+                  if (days > 0) return days + "d " + hours + "h " + minutes + "m";
+                  return hours + "h " + minutes + "m";
+              }
+
+              private PlayerProfile getProfile(UUID uuid) {
+                  return profiles.computeIfAbsent(uuid, k -> new PlayerProfile());
+              }
+
+              private void loadAllData() {
+                  profiles.clear();
+                  if (!dataFile.exists()) {
+                      getDataFolder().mkdirs();
+                      try { dataFile.createNewFile(); } catch (IOException ignored) {}
+                  }
+                  dataConfig = YamlConfiguration.loadConfiguration(dataFile);
+                  for (String uuidStr : dataConfig.getKeys(false)) {
+                      try {
+                          UUID uuid = UUID.fromString(uuidStr);
+                          ConfigurationSection sec = dataConfig.getConfigurationSection(uuidStr);
+                          if (sec == null) continue;
+                          PlayerProfile prof = new PlayerProfile();
+                          prof.kills = sec.getInt("kills", 0);
+                          prof.deaths = sec.getInt("deaths", 0);
+                          prof.mobKills = sec.getInt("mobKills", 0);
+                          prof.blocksPlaced = sec.getLong("blocksPlaced", 0);
+                          prof.blocksBroken = sec.getLong("blocksBroken", 0);
+                          prof.sins = sec.getInt("sins", 0);
+                          prof.trackedStatsPlayers.addAll(sec.getStringList("trackedStatsPlayers"));
+
+                          for (String fid : sec.getStringList("friends")) {
+                              try { prof.friends.add(UUID.fromString(fid)); } catch (Exception ignored) {}
+                          }
+
+                          ConfigurationSection boolSec = sec.getConfigurationSection("booleans");
+                          if (boolSec != null) {
+                              for (String k : boolSec.getKeys(false)) prof.booleans.put(k, boolSec.getBoolean(k));
+                          }
+                          ConfigurationSection strSec = sec.getConfigurationSection("strings");
+                          if (strSec != null) {
+                              for (String k : strSec.getKeys(false)) prof.strings.put(k, strSec.getString(k));
+                          }
+                          profiles.put(uuid, prof);
+                      } catch (Exception ignored) {}
+                  }
+              }
+
+              private void saveAllData() {
+                  dataConfig = new YamlConfiguration();
+                  for (Map.Entry<UUID, PlayerProfile> entry : profiles.entrySet()) {
+                      String base = entry.getKey().toString();
+                      PlayerProfile p = entry.getValue();
+                      dataConfig.set(base + ".kills", p.kills);
+                      dataConfig.set(base + ".deaths", p.deaths);
+                      dataConfig.set(base + ".mobKills", p.mobKills);
+                      dataConfig.set(base + ".blocksPlaced", p.blocksPlaced);
+                      dataConfig.set(base + ".blocksBroken", p.blocksBroken);
+                      dataConfig.set(base + ".sins", p.sins);
+                      dataConfig.set(base + ".trackedStatsPlayers", new ArrayList<>(p.trackedStatsPlayers));
+
+                      List<String> friendStrs = new ArrayList<>();
+                      for (UUID fid : p.friends) friendStrs.add(fid.toString());
+                      dataConfig.set(base + ".friends", friendStrs);
+
+                      for (Map.Entry<String, Boolean> b : p.booleans.entrySet()) {
+                          dataConfig.set(base + ".booleans." + b.getKey(), b.getValue());
+                      }
+                      for (Map.Entry<String, String> s : p.strings.entrySet()) {
+                          dataConfig.set(base + ".strings." + s.getKey(), s.getValue());
+                      }
+                  }
+                  try { dataConfig.save(dataFile); } catch (IOException e) { getLogger().severe("Failed saving playerdata.yml: " + e.getMessage()); }
+              }
+
+              private record SpawnerOffer(EntityType type, String category) {}
+
+              private static class ShopViewState {
+                  final String filter;
+                  final int page;
+
+                  ShopViewState(String filter, int page) {
+                      this.filter = filter;
+                      this.page = page;
+                  }
+              }
+
+              private static class PlayerProfile {
+                  int kills = 0;
+                  int deaths = 0;
+                  int mobKills = 0;
+                  long blocksPlaced = 0;
+                  long blocksBroken = 0;
+                  int sins = 0;
+                  final LinkedHashSet<UUID> friends = new LinkedHashSet<>();
+                  final LinkedHashSet<String> trackedStatsPlayers = new LinkedHashSet<>();
+                  final Map<String, Boolean> booleans = new HashMap<>();
+                  final Map<String, String> strings = new HashMap<>();
+
+                  boolean getBool(String key, boolean def) {
+                      return booleans.getOrDefault(key, def);
+                  }
+
+                  String getStr(String key, String def) {
+                      return strings.getOrDefault(key, def);
+                  }
+              }
+          }
+          EOF
+
+      - name: Compile JAR
+        run: mvn clean package
+
+      - name: Upload Plugin JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: StrudSMPCore-1.2.4
+          path: target/StrudSMPCore-1.2.4.jar
