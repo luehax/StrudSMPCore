@@ -19,15 +19,16 @@ jobs:
 
           cat << 'EOF' > src/main/resources/plugin.yml
           name: StrudSMPCore
-          version: 1.2.4
+          version: 1.2.5
           main: com.strudsen.core.StrudSMPCore
           api-version: '1.21'
-          description: Strud SMP Main Menu, Player Stats, Rank-Multiplied Sins, Friends, /afk, and Reworked Settings
-          softdepend: [StrudEconomy, DonutEconomy, StrudsSpawners, StrudsHomes, StrudsRTP, StrudsCombat, StrudsTPA, StrudsRanks]
+          description: Strud SMP Main Menu, Player Stats, Rank-Multiplied Sins, Friends, /afk, and Dialog Settings
+          softdepend: [StrudEconomy, DonutEconomy, StrudsSpawners, StrudsHomes, StrudsRTP, StrudsCombat, StrudsTPA, StrudsRanks, floodgate, Geyser-Spigot]
           commands:
             settings:
               description: Opens the Strud SMP Settings menu
               usage: /settings
+              aliases: [setting, options, prefs]
             menu:
               description: Opens the Strud SMP Hub menu
               usage: /menu
@@ -62,7 +63,7 @@ jobs:
               <modelVersion>4.0.0</modelVersion>
               <groupId>com.strudsen</groupId>
               <artifactId>StrudSMPCore</artifactId>
-              <version>1.2.4</version>
+              <version>1.2.5</version>
               <packaging>jar</packaging>
               <properties>
                   <maven.compiler.source>21</maven.compiler.source>
@@ -79,7 +80,7 @@ jobs:
                   <dependency>
                       <groupId>io.papermc.paper</groupId>
                       <artifactId>paper-api</artifactId>
-                      <version>1.21.4-R0.1-SNAPSHOT</version>
+                      <version>1.21.11-R0.1-SNAPSHOT</version>
                       <scope>provided</scope>
                   </dependency>
               </dependencies>
@@ -99,8 +100,15 @@ jobs:
           package com.strudsen.core;
 
           import com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent;
+          import io.papermc.paper.dialog.Dialog;
           import io.papermc.paper.event.player.AsyncChatEvent;
+          import io.papermc.paper.registry.data.dialog.ActionButton;
+          import io.papermc.paper.registry.data.dialog.DialogBase;
+          import io.papermc.paper.registry.data.dialog.action.DialogAction;
+          import io.papermc.paper.registry.data.dialog.body.DialogBody;
+          import io.papermc.paper.registry.data.dialog.type.DialogType;
           import net.kyori.adventure.text.Component;
+          import net.kyori.adventure.text.event.ClickCallback;
           import net.kyori.adventure.text.format.NamedTextColor;
           import net.kyori.adventure.text.format.TextDecoration;
           import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
@@ -122,7 +130,6 @@ jobs:
           import org.bukkit.entity.Entity;
           import org.bukkit.entity.EntityType;
           import org.bukkit.entity.Mob;
-          import org.bukkit.entity.Phantom;
           import org.bukkit.entity.Player;
           import org.bukkit.event.EventHandler;
           import org.bukkit.event.EventPriority;
@@ -160,7 +167,6 @@ jobs:
           public class StrudSMPCore extends JavaPlugin implements CommandExecutor, TabCompleter, Listener {
 
               private static final String TITLE_HUB = "Strud SMP";
-              private static final String TITLE_SETTINGS = "Settings";
               private static final String TITLE_STATS_VIEW = "Stats - ";
               private static final String TITLE_SIN_SHOP = "SHOP - SIN SHOP";
               private static final String TITLE_FRIENDS = "Friends List";
@@ -313,7 +319,7 @@ jobs:
                   }, 40L, 40L);
 
                   Bukkit.getScheduler().runTaskTimer(this, this::saveAllData, 2400L, 2400L);
-                  getLogger().info("StrudSMPCore v1.2.4 enabled! Fixed Nether/Endermite mob spawn toggle & StrudEconomy integration.");
+                  getLogger().info("StrudSMPCore v1.2.5 enabled! Dialog /settings + Fixed Nether Mob Spawns.");
               }
 
               @Override
@@ -457,7 +463,7 @@ jobs:
                   }
 
                   switch (cmd) {
-                      case "settings" -> openSettingsMain(player);
+                      case "settings" -> openSettingsMainDialog(player);
                       case "menu" -> openMainHub(player);
                       case "stats" -> {
                           String targetName = (args.length >= 1) ? args[0].trim() : player.getName();
@@ -511,6 +517,239 @@ jobs:
                       }
                   }
                   return out;
+              }
+
+              // ==================== REWORKED DIALOG /SETTINGS GUI (JAVA 26.2 + BEDROCK FORM) ====================
+
+              public void openSettingsMainDialog(Player player) {
+                  PlayerProfile prof = getProfile(player.getUniqueId());
+                  boolean mobsOn = prof.getBool("mob_spawns", true);
+                  boolean sbOn = prof.getBool("sb_enabled", true);
+
+                  List<ActionButton> buttons = List.of(
+                          ActionButton.create(
+                                  Component.text("💬 Chat & Messages", NamedTextColor.WHITE),
+                                  Component.text("Private messages, Public chat, Join & Death broadcasts"),
+                                  160,
+                                  DialogAction.customClick((r, a) -> {
+                                      if (a instanceof Player p) {
+                                          playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
+                                          openSettingsCategoryDialog(p, "CHAT");
+                                      }
+                                  }, ClickCallback.Options.builder().uses(1).build())
+                          ),
+                          ActionButton.create(
+                                  Component.text("🔔 Notifications", NamedTextColor.WHITE),
+                                  Component.text("Pay alerts & UI click sounds"),
+                                  160,
+                                  DialogAction.customClick((r, a) -> {
+                                      if (a instanceof Player p) {
+                                          playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
+                                          openSettingsCategoryDialog(p, "NOTIFICATIONS");
+                                      }
+                                  }, ClickCallback.Options.builder().uses(1).build())
+                          ),
+                          ActionButton.create(
+                                  Component.text("👾 Mob Spawns: ", NamedTextColor.WHITE)
+                                          .append(Component.text(mobsOn ? "ON" : "OFF", mobsOn ? NamedTextColor.GREEN : NamedTextColor.RED, TextDecoration.BOLD)),
+                                  Component.text("Blocks ALL mobs (Ghasts, Hoglins, Magma Cubes, Endermites & Overworld mobs) within 160 blocks unless a nearby player has it ON"),
+                                  160,
+                                  DialogAction.customClick((r, a) -> {
+                                      if (a instanceof Player p) {
+                                          playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
+                                          prof.booleans.put("mob_spawns", !mobsOn);
+                                          saveAllData();
+                                          openSettingsMainDialog(p);
+                                      }
+                                  }, ClickCallback.Options.builder().uses(1).build())
+                          ),
+                          ActionButton.create(
+                                  Component.text("🔭 Visuals", NamedTextColor.WHITE),
+                                  Component.text("Night Vision & Phantom visibility"),
+                                  160,
+                                  DialogAction.customClick((r, a) -> {
+                                      if (a instanceof Player p) {
+                                          playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
+                                          openSettingsCategoryDialog(p, "VISUALS");
+                                      }
+                                  }, ClickCallback.Options.builder().uses(1).build())
+                          ),
+                          ActionButton.create(
+                                  Component.text("🔒 Privacy", NamedTextColor.WHITE),
+                                  Component.text("TPA, TPAHere & Allow Payments privacy"),
+                                  160,
+                                  DialogAction.customClick((r, a) -> {
+                                      if (a instanceof Player p) {
+                                          playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
+                                          openSettingsCategoryDialog(p, "PRIVACY");
+                                      }
+                                  }, ClickCallback.Options.builder().uses(1).build())
+                          ),
+                          ActionButton.create(
+                                  Component.text("📋 Scoreboard: ", NamedTextColor.WHITE)
+                                          .append(Component.text(sbOn ? "ON" : "OFF", sbOn ? NamedTextColor.GREEN : NamedTextColor.RED, TextDecoration.BOLD)),
+                                  Component.text("Toggle your StrudEconomy sidebar scoreboard"),
+                                  160,
+                                  DialogAction.customClick((r, a) -> {
+                                      if (a instanceof Player p) {
+                                          playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
+                                          prof.booleans.put("sb_enabled", !sbOn);
+                                          p.performCommand("sidebar");
+                                          saveAllData();
+                                          openSettingsMainDialog(p);
+                                      }
+                                  }, ClickCallback.Options.builder().uses(1).build())
+                          ),
+                          ActionButton.create(
+                                  Component.text("⚙ General", NamedTextColor.WHITE),
+                                  Component.text("Destroy Pearl on Death & /friends shortcut"),
+                                  160,
+                                  DialogAction.customClick((r, a) -> {
+                                      if (a instanceof Player p) {
+                                          playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
+                                          openSettingsCategoryDialog(p, "GENERAL");
+                                      }
+                                  }, ClickCallback.Options.builder().uses(1).build())
+                          )
+                  );
+
+                  ActionButton closeBtn = ActionButton.create(
+                          Component.text("Done", NamedTextColor.WHITE),
+                          null,
+                          140,
+                          null
+                  );
+
+                  Dialog dialog = Dialog.create(builder -> builder.empty()
+                          .base(DialogBase.builder(Component.text(player.getName() + " — Settings", NamedTextColor.WHITE))
+                                  .body(List.of(DialogBody.plainMessage(
+                                          Component.text("Select a category or toggle core settings below:", NamedTextColor.GRAY)
+                                  )))
+                                  .build())
+                          .type(DialogType.multiAction(buttons).exitAction(closeBtn).columns(2).build())
+                  );
+
+                  player.showDialog(dialog);
+              }
+
+              public void openSettingsCategoryDialog(Player player, String cat) {
+                  PlayerProfile prof = getProfile(player.getUniqueId());
+                  List<ActionButton> buttons = new ArrayList<>();
+                  String title;
+
+                  switch (cat) {
+                      case "CHAT" -> {
+                          title = "Settings — Chat";
+                          buttons.add(dialogCycleBtn("Private Messages", prof.getStr("private_messages", "Anyone"), player, cat, "private_messages"));
+                          buttons.add(dialogToggleBtn("Public Chat", prof.getBool("public_chat", true), player, cat, "public_chat"));
+                          buttons.add(dialogCycleBtn("Join / Leave Messages", prof.getStr("join_leave_messages", "Anyone"), player, cat, "join_leave_messages"));
+                          buttons.add(dialogCycleBtn("Death Messages", prof.getStr("death_messages", "Anyone"), player, cat, "death_messages"));
+                      }
+                      case "NOTIFICATIONS" -> {
+                          title = "Settings — Notifications";
+                          buttons.add(dialogToggleBtn("Pay Alerts", prof.getBool("pay_alerts", true), player, cat, "pay_alerts"));
+                          buttons.add(dialogToggleBtn("Server Sounds", prof.getBool("server_sounds", true), player, cat, "server_sounds"));
+                      }
+                      case "VISUALS" -> {
+                          title = "Settings — Visuals";
+                          buttons.add(dialogToggleBtn("Night Vision", prof.getBool("night_vision", false), player, cat, "night_vision"));
+                          buttons.add(dialogToggleBtn("Phantom Spawning", prof.getBool("phantom_spawning", true), player, cat, "phantom_spawning"));
+                      }
+                      case "PRIVACY" -> {
+                          title = "Settings — Privacy";
+                          buttons.add(dialogCycleBtn("TPA Requests", prof.getStr("tp_requests", "Anyone"), player, cat, "tp_requests"));
+                          buttons.add(dialogCycleBtn("TPAHere Requests", prof.getStr("tphere_requests", "Anyone"), player, cat, "tphere_requests"));
+                          buttons.add(dialogCycleBtn("Allow Payments", prof.getStr("allow_payments", "Anyone"), player, cat, "allow_payments"));
+                      }
+                      default -> {
+                          title = "Settings — General";
+                          buttons.add(dialogToggleBtn("Mob Spawns", prof.getBool("mob_spawns", true), player, cat, "mob_spawns"));
+                          buttons.add(dialogToggleBtn("Destroy Pearl on Death", prof.getBool("destroy_pearl_death", false), player, cat, "destroy_pearl_death"));
+                          buttons.add(ActionButton.create(
+                                  Component.text("Open Friends Menu →", NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD),
+                                  Component.text("Manage your friends list"),
+                                  220,
+                                  DialogAction.customClick((r, a) -> {
+                                      if (a instanceof Player p) p.performCommand("friends");
+                                  }, ClickCallback.Options.builder().uses(1).build())
+                          ));
+                      }
+                  }
+
+                  ActionButton backBtn = ActionButton.create(
+                          Component.text("Back", NamedTextColor.WHITE),
+                          null,
+                          160,
+                          DialogAction.customClick((r, a) -> {
+                              if (a instanceof Player p) {
+                                  playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
+                                  openSettingsMainDialog(p);
+                              }
+                          }, ClickCallback.Options.builder().uses(1).build())
+                  );
+
+                  Dialog dialog = Dialog.create(builder -> builder.empty()
+                          .base(DialogBase.builder(Component.text(title, NamedTextColor.WHITE))
+                                  .body(List.of(DialogBody.plainMessage(Component.text("Click any option to update it live:", NamedTextColor.GRAY))))
+                                  .build())
+                          .type(DialogType.multiAction(buttons).exitAction(backBtn).columns(1).build())
+                  );
+
+                  player.showDialog(dialog);
+              }
+
+              private ActionButton dialogToggleBtn(String label, boolean state, Player player, String cat, String key) {
+                  Component text = Component.text(label + ": ", NamedTextColor.WHITE)
+                          .append(Component.text(state ? "ON" : "OFF", state ? NamedTextColor.GREEN : NamedTextColor.RED, TextDecoration.BOLD));
+
+                  return ActionButton.create(
+                          text,
+                          Component.text("Click to toggle " + label),
+                          220,
+                          DialogAction.customClick((r, a) -> {
+                              if (a instanceof Player p) {
+                                  playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
+                                  PlayerProfile prof = getProfile(p.getUniqueId());
+                                  boolean next = !state;
+                                  prof.booleans.put(key, next);
+                                  if (key.equals("night_vision")) {
+                                      if (next) {
+                                          p.addPotionEffect(new PotionEffect(PotionEffectType.NIGHT_VISION, 400, 0, true, false, false));
+                                      } else {
+                                          p.removePotionEffect(PotionEffectType.NIGHT_VISION);
+                                      }
+                                  }
+                                  saveAllData();
+                                  openSettingsCategoryDialog(p, cat);
+                              }
+                          }, ClickCallback.Options.builder().uses(1).build())
+                  );
+              }
+
+              private ActionButton dialogCycleBtn(String label, String value, Player player, String cat, String key) {
+                  NamedTextColor valColor = value.equals("OFF") ? NamedTextColor.RED : (value.equals("Anyone") ? NamedTextColor.GREEN : NamedTextColor.YELLOW);
+                  Component text = Component.text(label + ": ", NamedTextColor.WHITE)
+                          .append(Component.text(value, valColor, TextDecoration.BOLD));
+
+                  return ActionButton.create(
+                          text,
+                          Component.text("Click to cycle (Anyone / Friends/Followed / OFF)"),
+                          220,
+                          DialogAction.customClick((r, a) -> {
+                              if (a instanceof Player p) {
+                                  playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
+                                  PlayerProfile prof = getProfile(p.getUniqueId());
+                                  String next = switch (value) {
+                                      case "Anyone" -> "Friends/Followed";
+                                      case "Friends/Followed" -> "OFF";
+                                      default -> "Anyone";
+                                  };
+                                  prof.strings.put(key, next);
+                                  saveAllData();
+                                  openSettingsCategoryDialog(p, cat);
+                              }
+                          }, ClickCallback.Options.builder().uses(1).build())
+                  );
               }
 
               // ==================== FRIENDS SYSTEM ====================
@@ -763,7 +1002,7 @@ jobs:
                   inv.setItem(48, makeBtn(Material.COMPASS, "Teleport", List.of("Send TPA & TPAHere requests (/tpa)"), "CMD", "tpa"));
                   inv.setItem(49, makeBtn(Material.NETHER_STAR, "Leaderboards", List.of("View richest players (/baltop)"), "CMD", "baltop"));
                   inv.setItem(50, makeBtn(Material.BOOK, "Stats", List.of("View your stats (/stats or /stats <player>)"), "OPEN_MY_STATS", null));
-                  inv.setItem(51, makeBtn(Material.COMPARATOR, "Settings", List.of("Mob Spawns, TPA Privacy, Payments, Night Vision & Scoreboard"), "OPEN_SETTINGS", null));
+                  inv.setItem(51, makeBtn(Material.COMPARATOR, "Settings", List.of("Mob Spawns, TPA Privacy, Payments, Night Vision & Scoreboard"), "OPEN_SETTINGS_DIALOG", null));
 
                   player.openInventory(inv);
               }
@@ -804,83 +1043,13 @@ jobs:
                   viewer.openInventory(inv);
               }
 
-              // ==================== REWORKED /SETTINGS GUI ====================
-
-              public void openSettingsMain(Player player) {
-                  PlayerProfile prof = getProfile(player.getUniqueId());
-                  Inventory inv = Bukkit.createInventory(null, 36, Component.text(TITLE_SETTINGS));
-                  fillBorder(inv, Material.GRAY_STAINED_GLASS_PANE);
-
-                  inv.setItem(10, makeToggle(Material.ZOMBIE_SPAWN_EGG, "Mob Spawns", prof.getBool("mob_spawns", true), "MAIN", "mob_spawns",
-                          List.of("Blocks ALL mobs (including Nether Ghasts, Hoglins & Endermites)", "within 192 blocks unless a nearby player has it ON")));
-                  inv.setItem(12, makeCycle(Material.ENDER_PEARL, "TPA Requests", prof.getStr("tp_requests", "Anyone"), "MAIN", "tp_requests",
-                          List.of("Controls who can send you /tpa requests")));
-                  inv.setItem(14, makeCycle(Material.EMERALD, "Allow Payments", prof.getStr("allow_payments", "Anyone"), "MAIN", "allow_payments",
-                          List.of("Controls who can send you /pay money")));
-                  inv.setItem(16, makeToggle(Material.GOLDEN_CARROT, "Night Vision", prof.getBool("night_vision", false), "MAIN", "night_vision",
-                          List.of("Permanent Night Vision effect")));
-
-                  inv.setItem(20, makeToggle(Material.PAPER, "Scoreboard", prof.getBool("sb_enabled", true), "MAIN", "toggle_sidebar_bridge",
-                          List.of("Show or hide your StrudEconomy sidebar")));
-                  inv.setItem(22, makeBtn(Material.TRIPWIRE_HOOK, "More Privacy & Chat",
-                          List.of("Configure TPAHere, DMs, Public Chat, Join & Death messages"), "CAT", "PRIVACY"));
-                  inv.setItem(24, makeBtn(Material.BELL, "Gameplay & Alerts",
-                          List.of("Configure Phantoms, Pearl Death, Pay Alerts & Sounds"), "CAT", "GAMEPLAY"));
-
-                  inv.setItem(31, makeBtn(Material.ARROW, "Back to Strud SMP", List.of("Return to main hub"), "OPEN_HUB", null));
-                  player.openInventory(inv);
-              }
-
-              public void openSettingsCategory(Player player, String cat) {
-                  PlayerProfile prof = getProfile(player.getUniqueId());
-                  String prettyTitle = cat.equals("PRIVACY") ? "Settings - Privacy & Chat" : "Settings - Gameplay & Alerts";
-                  Inventory inv = Bukkit.createInventory(null, 36, Component.text(prettyTitle));
-                  fillBorder(inv, Material.BLACK_STAINED_GLASS_PANE);
-
-                  if (cat.equals("PRIVACY")) {
-                      inv.setItem(10, makeCycle(Material.ENDER_PEARL, "TPA Requests", prof.getStr("tp_requests", "Anyone"), "PRIVACY", "tp_requests",
-                              List.of("Who can send /tpa to you")));
-                      inv.setItem(11, makeCycle(Material.ENDER_EYE, "TPAHere Requests", prof.getStr("tphere_requests", "Anyone"), "PRIVACY", "tphere_requests",
-                              List.of("Who can send /tpahere to you")));
-                      inv.setItem(12, makeCycle(Material.EMERALD, "Allow Payments", prof.getStr("allow_payments", "Anyone"), "PRIVACY", "allow_payments",
-                              List.of("Who can /pay you money")));
-                      inv.setItem(13, makeCycle(Material.WRITABLE_BOOK, "Private Messages", prof.getStr("private_messages", "Anyone"), "PRIVACY", "private_messages",
-                              List.of("Who can /msg or /tell you")));
-                      inv.setItem(14, makeToggle(Material.OAK_SIGN, "Public Chat", prof.getBool("public_chat", true), "PRIVACY", "public_chat",
-                              List.of("Show or hide global player chat")));
-                      inv.setItem(15, makeCycle(Material.OAK_DOOR, "Join/Leave Messages", prof.getStr("join_leave_messages", "Anyone"), "PRIVACY", "join_leave_messages",
-                              List.of("Whose join/quit messages you see")));
-                      inv.setItem(16, makeCycle(Material.SKELETON_SKULL, "Death Messages", prof.getStr("death_messages", "Anyone"), "PRIVACY", "death_messages",
-                              List.of("Whose death broadcasts you see")));
-                  } else {
-                      inv.setItem(10, makeToggle(Material.ZOMBIE_SPAWN_EGG, "Mob Spawns", prof.getBool("mob_spawns", true), "GAMEPLAY", "mob_spawns",
-                              List.of("Blocks all mobs within 192 blocks when OFF", "Turns ON automatically if a nearby player has it ON")));
-                      inv.setItem(11, makeToggle(Material.PHANTOM_MEMBRANE, "Phantom Spawning", prof.getBool("phantom_spawning", true), "GAMEPLAY", "phantom_spawning",
-                              List.of("Allow Phantoms to spawn around you at night")));
-                      inv.setItem(12, makeToggle(Material.GOLDEN_CARROT, "Night Vision", prof.getBool("night_vision", false), "GAMEPLAY", "night_vision",
-                              List.of("Toggle permanent Night Vision")));
-                      inv.setItem(13, makeToggle(Material.PAPER, "Scoreboard", prof.getBool("sb_enabled", true), "GAMEPLAY", "toggle_sidebar_bridge",
-                              List.of("Show or hide the sidebar scoreboard")));
-                      inv.setItem(14, makeToggle(Material.ENDER_PEARL, "Destroy Pearl on Death", prof.getBool("destroy_pearl_death", false), "GAMEPLAY", "destroy_pearl_death",
-                              List.of("Delete your active ender pearls when you die")));
-                      inv.setItem(15, makeToggle(Material.GOLD_INGOT, "Pay Alerts", prof.getBool("pay_alerts", true), "GAMEPLAY", "pay_alerts",
-                              List.of("Show chat alerts when someone pays you")));
-                      inv.setItem(16, makeToggle(Material.NOTE_BLOCK, "Server Sounds", prof.getBool("server_sounds", true), "GAMEPLAY", "server_sounds",
-                              List.of("Play UI click and reward sounds")));
-                  }
-
-                  inv.setItem(31, makeBtn(Material.ARROW, "Back", List.of("Return to Settings"), "OPEN_SETTINGS", null));
-                  player.openInventory(inv);
-              }
-
               // ==================== GUI CLICK & DRAG PROTECTION ====================
 
               @EventHandler
               public void onInventoryDrag(InventoryDragEvent event) {
                   String title = PlainTextComponentSerializer.plainText().serialize(event.getView().title());
-                  if (title.equals(TITLE_HUB) || title.startsWith(TITLE_SETTINGS)
-                          || title.startsWith(TITLE_STATS_VIEW) || title.equals(TITLE_SIN_SHOP)
-                          || title.equals(TITLE_FRIENDS)) {
+                  if (title.equals(TITLE_HUB) || title.startsWith(TITLE_STATS_VIEW)
+                          || title.equals(TITLE_SIN_SHOP) || title.equals(TITLE_FRIENDS)) {
                       event.setCancelled(true);
                   }
               }
@@ -890,10 +1059,8 @@ jobs:
                   if (!(event.getWhoClicked() instanceof Player player)) return;
 
                   String title = PlainTextComponentSerializer.plainText().serialize(event.getView().title());
-                  if (!title.equals(TITLE_HUB) && !title.startsWith(TITLE_SETTINGS)
-                          && !title.startsWith(TITLE_STATS_VIEW)
-                          && !title.equals(TITLE_SIN_SHOP)
-                          && !title.equals(TITLE_FRIENDS)) {
+                  if (!title.equals(TITLE_HUB) && !title.startsWith(TITLE_STATS_VIEW)
+                          && !title.equals(TITLE_SIN_SHOP) && !title.equals(TITLE_FRIENDS)) {
                       return;
                   }
 
@@ -916,7 +1083,10 @@ jobs:
                           if (target != null) player.performCommand(target);
                       }
                       case "OPEN_HUB" -> openMainHub(player);
-                      case "OPEN_SETTINGS" -> openSettingsMain(player);
+                      case "OPEN_SETTINGS_DIALOG" -> {
+                          player.closeInventory();
+                          openSettingsMainDialog(player);
+                      }
                       case "OPEN_MY_STATS" -> openPlayerStatsDetail(player, player.getName());
                       case "OPEN_FRIENDS" -> openFriendsGui(player);
                       case "REMOVE_FRIEND" -> {
@@ -960,62 +1130,6 @@ jobs:
                           ShopViewState st = shopViews.getOrDefault(player.getUniqueId(), new ShopViewState("ALL", 0));
                           openSinShop(player, st.filter, st.page);
                       }
-                      case "CAT" -> {
-                          if (target != null) openSettingsCategory(player, target);
-                      }
-                      case "TOGGLE" -> {
-                          if (target == null) return;
-                          String[] parts = target.split(":", 2);
-                          String cat = parts[0];
-                          String key = parts[1];
-                          PlayerProfile prof = getProfile(player.getUniqueId());
-
-                          if (key.equals("toggle_sidebar_bridge")) {
-                              boolean next = !prof.getBool("sb_enabled", true);
-                              prof.booleans.put("sb_enabled", next);
-                              player.performCommand("sidebar");
-                              saveAllData();
-                              reopenSettingsView(player, cat);
-                              return;
-                          }
-
-                          boolean next = !prof.getBool(key, true);
-                          prof.booleans.put(key, next);
-
-                          if (key.equals("night_vision")) {
-                              if (next) {
-                                  player.addPotionEffect(new PotionEffect(PotionEffectType.NIGHT_VISION, 400, 0, true, false, false));
-                              } else {
-                                  player.removePotionEffect(PotionEffectType.NIGHT_VISION);
-                              }
-                          }
-                          saveAllData();
-                          reopenSettingsView(player, cat);
-                      }
-                      case "CYCLE" -> {
-                          if (target == null) return;
-                          String[] parts = target.split(":", 2);
-                          String cat = parts[0];
-                          String key = parts[1];
-                          PlayerProfile prof = getProfile(player.getUniqueId());
-                          String cur = prof.getStr(key, "Anyone");
-                          String next = switch (cur) {
-                              case "Anyone" -> "Friends/Followed";
-                              case "Friends/Followed" -> "OFF";
-                              default -> "Anyone";
-                          };
-                          prof.strings.put(key, next);
-                          saveAllData();
-                          reopenSettingsView(player, cat);
-                      }
-                  }
-              }
-
-              private void reopenSettingsView(Player player, String cat) {
-                  if (cat.equals("MAIN")) {
-                      openSettingsMain(player);
-                  } else {
-                      openSettingsCategory(player, cat);
                   }
               }
 
@@ -1108,24 +1222,23 @@ jobs:
                   saveAllData();
               }
 
-              // ==================== FIXED MOB SPAWN TOGGLE (GHASTS, HOGLINS, ENDERMITES & ALL MOBS) ====================
+              // ==================== FIXED MOB SPAWN TOGGLE (GHASTS, HOGLINS, MAGMA CUBES & ALL MOBS) ====================
 
-              private boolean isBlockedSpawnReason(CreatureSpawnEvent.SpawnReason reason) {
-                  // Allow player-triggered / farm / custom spawns
+              private boolean isPlayerFarmOrAdminSpawn(CreatureSpawnEvent.SpawnReason reason) {
                   return switch (reason) {
                       case SPAWNER, TRIAL_SPAWNER, SPAWNER_EGG, EGG, DISPENSE_EGG,
                            BREEDING, BUILD_SNOWMAN, BUILD_IRONGOLEM,
-                           BUILD_WITHER, CURED, SHEARED, CUSTOM -> false;
-                      default -> true; // Blocks NATURAL, ENDER_PEARL, MOUNT, JOCKEY, SLIME_SPLIT, NETHER_PORTAL, PATROL, REINFORCEMENTS, etc.
+                           BUILD_WITHER, CURED, SHEARED -> true;
+                      default -> false; // Includes NATURAL, SLIME_SPLIT, ENDER_PEARL, MOUNT, JOCKEY, NETHER_PORTAL, PATROL, REINFORCEMENTS, CUSTOM, etc.
                   };
               }
 
               private boolean shouldBlockSpawnAt(Location loc, EntityType type) {
                   if (loc == null || loc.getWorld() == null) return false;
-                  // 192-block radius catches Ghasts and open-Nether Hoglin packs that spawn beyond 128 blocks
-                  List<Player> nearby = getNearbyPlayers(loc, 192.0);
+                  List<Player> nearby = getNearbyPlayers(loc, 160.0);
                   if (nearby.isEmpty()) return false;
 
+                  // If ANY player within 160 blocks has Mob Spawns ON, allow ALL mobs (Ghasts, Hoglins, Magma Cubes, etc.)
                   boolean anyHasMobsOn = false;
                   for (Player p : nearby) {
                       if (getProfile(p.getUniqueId()).getBool("mob_spawns", true)) {
@@ -1147,19 +1260,18 @@ jobs:
                   return false;
               }
 
-              @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+              @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
               public void onPreCreatureSpawn(PreCreatureSpawnEvent event) {
-                  if (!isBlockedSpawnReason(event.getReason())) return;
+                  if (isPlayerFarmOrAdminSpawn(event.getReason())) return;
                   if (shouldBlockSpawnAt(event.getSpawnLocation(), event.getType())) {
                       event.setCancelled(true);
-                      event.setShouldAbortSpawn(true);
                   }
               }
 
-              @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+              @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
               public void onCreatureSpawn(CreatureSpawnEvent event) {
                   if (!(event.getEntity() instanceof Mob)) return;
-                  if (!isBlockedSpawnReason(event.getSpawnReason())) return;
+                  if (isPlayerFarmOrAdminSpawn(event.getSpawnReason())) return;
                   if (shouldBlockSpawnAt(event.getLocation(), event.getEntityType())) {
                       event.setCancelled(true);
                   }
@@ -1258,49 +1370,6 @@ jobs:
                       }
                       if (action != null) meta.getPersistentDataContainer().set(actionKey, PersistentDataType.STRING, action);
                       if (target != null) meta.getPersistentDataContainer().set(targetKey, PersistentDataType.STRING, target);
-                      item.setItemMeta(meta);
-                  }
-                  return item;
-              }
-
-              private ItemStack makeToggle(Material mat, String label, boolean state, String cat, String key, List<String> extraLore) {
-                  ItemStack item = new ItemStack(mat);
-                  ItemMeta meta = item.getItemMeta();
-                  if (meta != null) {
-                      Component title = Component.text(label + ": ", NamedTextColor.WHITE)
-                              .append(Component.text(state ? "ON" : "OFF", state ? NamedTextColor.GREEN : NamedTextColor.RED, TextDecoration.BOLD))
-                              .decoration(TextDecoration.ITALIC, false);
-                      meta.displayName(title);
-                      List<Component> lore = new ArrayList<>();
-                      for (String l : extraLore) {
-                          lore.add(Component.text(l, NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false));
-                      }
-                      lore.add(Component.text("Click to toggle", NamedTextColor.YELLOW).decoration(TextDecoration.ITALIC, false));
-                      meta.lore(lore);
-                      meta.getPersistentDataContainer().set(actionKey, PersistentDataType.STRING, "TOGGLE");
-                      meta.getPersistentDataContainer().set(targetKey, PersistentDataType.STRING, cat + ":" + key);
-                      item.setItemMeta(meta);
-                  }
-                  return item;
-              }
-
-              private ItemStack makeCycle(Material mat, String label, String value, String cat, String key, List<String> extraLore) {
-                  ItemStack item = new ItemStack(mat);
-                  ItemMeta meta = item.getItemMeta();
-                  if (meta != null) {
-                      NamedTextColor valColor = value.equals("OFF") ? NamedTextColor.RED : (value.equals("Anyone") ? NamedTextColor.GREEN : NamedTextColor.YELLOW);
-                      Component title = Component.text(label + ": ", NamedTextColor.WHITE)
-                              .append(Component.text(value, valColor, TextDecoration.BOLD))
-                              .decoration(TextDecoration.ITALIC, false);
-                      meta.displayName(title);
-                      List<Component> lore = new ArrayList<>();
-                      for (String l : extraLore) {
-                          lore.add(Component.text(l, NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false));
-                      }
-                      lore.add(Component.text("Click to cycle (Anyone / Friends / OFF)", NamedTextColor.YELLOW).decoration(TextDecoration.ITALIC, false));
-                      meta.lore(lore);
-                      meta.getPersistentDataContainer().set(actionKey, PersistentDataType.STRING, "CYCLE");
-                      meta.getPersistentDataContainer().set(targetKey, PersistentDataType.STRING, cat + ":" + key);
                       item.setItemMeta(meta);
                   }
                   return item;
@@ -1433,5 +1502,5 @@ jobs:
       - name: Upload Plugin JAR
         uses: actions/upload-artifact@v4
         with:
-          name: StrudSMPCore-1.2.4
-          path: target/StrudSMPCore-1.2.4.jar
+          name: StrudSMPCore-1.2.5
+          path: target/StrudSMPCore-1.2.5.jar
