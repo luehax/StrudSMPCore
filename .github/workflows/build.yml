@@ -102,6 +102,8 @@ jobs:
           import net.kyori.adventure.text.format.TextDecoration;
           import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
           import org.bukkit.Bukkit;
+          import org.bukkit.GameRule;
+          import org.bukkit.World;
           import org.bukkit.Location;
           import org.bukkit.Material;
           import org.bukkit.NamespacedKey;
@@ -198,6 +200,10 @@ jobs:
                   return getProfile(target).getBool("pay_alerts", true);
               }
 
+              public boolean hasAhConfirm(UUID target) {
+                  return getProfile(target).getBool("ah_confirm_purchase", true);
+              }
+
               public boolean canReceiveTpa(UUID sender, UUID target, boolean isHere) {
                   String key = isHere ? "tphere_requests" : "tp_requests";
                   String mode = getProfile(target).getStr(key, "Anyone");
@@ -273,8 +279,17 @@ jobs:
                       }
                   }, 40L, 40L);
 
+                  // Disable vanilla enderPearlsVanishOnDeath so per-player /settings toggle controls pearl destruction
+                  Bukkit.getScheduler().runTask(this, () -> {
+                      for (World w : Bukkit.getWorlds()) {
+                          try {
+                              w.setGameRule(GameRule.ENDER_PEARLS_VANISH_ON_DEATH, false);
+                          } catch (Throwable ignored) {}
+                      }
+                  });
+
                   Bukkit.getScheduler().runTaskTimer(this, this::saveAllData, 2400L, 2400L);
-                  getLogger().info("StrudSMPCore v1.2.5 enabled! Dialog /settings + /sinbal + Shorthand Sins.");
+                  getLogger().info("StrudSMPCore v1.2.5 enabled! Dialog /settings + AH Confirm + Pearl Death Toggle.");
               }
 
               @Override
@@ -564,7 +579,7 @@ jobs:
                           ),
                           ActionButton.create(
                                   Component.text("⚙ General", NamedTextColor.WHITE),
-                                  Component.text("Destroy Pearl on Death & /friends shortcut"),
+                                  Component.text("Confirm AH Purchase, Destroy Pearl on Death & /friends"),
                                   160,
                                   DialogAction.customClick((r, a) -> {
                                       if (a instanceof Player p) {
@@ -615,6 +630,7 @@ jobs:
                       }
                       default -> {
                           title = "Settings — General";
+                          buttons.add(dialogToggleBtn("Confirm AH Purchase", prof.getBool("ah_confirm_purchase", true), player, cat, "ah_confirm_purchase"));
                           buttons.add(dialogToggleBtn("Mob Spawns", prof.getBool("mob_spawns", true), player, cat, "mob_spawns"));
                           buttons.add(dialogToggleBtn("Destroy Pearl on Death", prof.getBool("destroy_pearl_death", false), player, cat, "destroy_pearl_death"));
                           buttons.add(ActionButton.create(
@@ -960,9 +976,11 @@ jobs:
                       killerProf.kills++;
                   }
                   if (deadProf.getBool("destroy_pearl_death", false)) {
-                      for (Entity e : dead.getWorld().getEntitiesByClass(EnderPearl.class)) {
-                          if (e instanceof EnderPearl pearl && dead.equals(pearl.getShooter())) {
-                              pearl.remove();
+                      for (World w : Bukkit.getWorlds()) {
+                          for (EnderPearl pearl : w.getEntitiesByClass(EnderPearl.class)) {
+                              if (dead.equals(pearl.getShooter())) {
+                                  pearl.remove();
+                              }
                           }
                       }
                   }
