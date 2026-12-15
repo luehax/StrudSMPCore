@@ -204,6 +204,10 @@ jobs:
                   return getProfile(target).getBool("ah_confirm_purchase", true);
               }
 
+              public boolean hasItemShopConfirm(UUID target) {
+                  return getProfile(target).getBool("itemshop_confirm_purchase", true);
+              }
+
               public boolean canReceiveTpa(UUID sender, UUID target, boolean isHere) {
                   String key = isHere ? "tphere_requests" : "tp_requests";
                   String mode = getProfile(target).getStr(key, "Anyone");
@@ -631,6 +635,7 @@ jobs:
                       default -> {
                           title = "Settings — General";
                           buttons.add(dialogToggleBtn("Confirm AH Purchase", prof.getBool("ah_confirm_purchase", true), player, cat, "ah_confirm_purchase"));
+                          buttons.add(dialogToggleBtn("Confirm ItemShop Purchase", prof.getBool("itemshop_confirm_purchase", true), player, cat, "itemshop_confirm_purchase"));
                           buttons.add(dialogToggleBtn("Mob Spawns", prof.getBool("mob_spawns", true), player, cat, "mob_spawns"));
                           buttons.add(dialogToggleBtn("Destroy Pearl on Death", prof.getBool("destroy_pearl_death", false), player, cat, "destroy_pearl_death"));
                           buttons.add(ActionButton.create(
