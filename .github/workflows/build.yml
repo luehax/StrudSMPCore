@@ -18,7 +18,7 @@ jobs:
           mkdir -p src/main/java/com/strudsen/core src/main/resources
           cat << 'EOF' > src/main/resources/plugin.yml
           name: StrudSMPCore
-          version: 1.2.8
+          version: 1.2.9
           main: com.strudsen.core.StrudSMPCore
           api-version: '1.21'
           description: Strud SMP Player Stats, Rank-Multiplied Sins, /sinbal, /afk, and Dialog Settings
@@ -53,7 +53,7 @@ jobs:
               <modelVersion>4.0.0</modelVersion>
               <groupId>com.strudsen</groupId>
               <artifactId>StrudSMPCore</artifactId>
-              <version>1.2.8</version>
+              <version>1.2.9</version>
               <packaging>jar</packaging>
               <properties>
                   <maven.compiler.source>21</maven.compiler.source>
@@ -102,6 +102,7 @@ jobs:
           import net.kyori.adventure.text.format.TextDecoration;
           import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
           import org.bukkit.Bukkit;
+          import org.bukkit.GameMode;
           import org.bukkit.GameRule;
           import org.bukkit.World;
           import org.bukkit.Location;
@@ -156,6 +157,7 @@ jobs:
               private static final int BASE_AFK_REWARD_SINS = 2;
               private static final int BASE_ACTIVE_PLAY_REWARD_SINS = 1;
 
+              private final Object fileLock = new Object();
               private File dataFile;
               private YamlConfiguration dataConfig;
               private final Map<UUID, PlayerProfile> profiles = new HashMap<>();
@@ -224,13 +226,22 @@ jobs:
                   return passesPrivacyRule(target, sender, mode);
               }
 
+              public boolean canReceiveMessage(UUID sender, UUID target) {
+                  String senderMode = getProfile(sender).getStr("private_messages", "Anyone");
+                  if (senderMode.equalsIgnoreCase("OFF")) return false;
+                  String targetMode = getProfile(target).getStr("private_messages", "Anyone");
+                  return passesPrivacyRule(target, sender, targetMode);
+              }
+
               private boolean passesPrivacyRule(UUID owner, UUID actor, String mode) {
                   if (owner.equals(actor)) return true;
-                  return switch (mode) {
-                      case "OFF" -> false;
-                      case "Friends/Followed" -> isFriend(owner, actor);
-                      default -> true;
-                  };
+                  if (mode == null) return true;
+                  String norm = mode.trim();
+                  if (norm.equalsIgnoreCase("OFF")) return false;
+                  if (norm.equalsIgnoreCase("Friends/Followed") || norm.equalsIgnoreCase("Friends") || norm.equalsIgnoreCase("Followed")) {
+                      return isFriend(owner, actor);
+                  }
+                  return true;
               }
 
               @Override
@@ -303,7 +314,7 @@ jobs:
                   });
 
                   Bukkit.getScheduler().runTaskTimer(this, this::saveAllData, 2400L, 2400L);
-                  getLogger().info("StrudSMPCore v1.2.8 enabled! Dialog /settings + AH Confirm + Pearl Death Toggle.");
+                  getLogger().info("StrudSMPCore v1.2.9 enabled! Dialog /settings + AH Confirm + Pearl Death Toggle.");
               }
 
               @Override
@@ -577,7 +588,10 @@ jobs:
                                   DialogAction.customClick((r, a) -> {
                                       if (a instanceof Player p) {
                                           playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
-                                          prof.booleans.put("mob_spawns", !mobsOn);
+                                          PlayerProfile liveProf = getProfile(p.getUniqueId());
+                                          boolean nextMobs = !liveProf.getBool("mob_spawns", true);
+                                          liveProf.booleans.put("mob_spawns", nextMobs);
+                                          saveAllDataAsync();
                                           openSettingsMainDialog(p);
                                       }
                                   }, ClickCallback.Options.builder().uses(1).build())
@@ -601,7 +615,10 @@ jobs:
                                   DialogAction.customClick((r, a) -> {
                                       if (a instanceof Player p) {
                                           playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
-                                          prof.booleans.put("sb_enabled", !sbOn);
+                                          PlayerProfile liveProf = getProfile(p.getUniqueId());
+                                          boolean nextSb = !liveProf.getBool("sb_enabled", true);
+                                          liveProf.booleans.put("sb_enabled", nextSb);
+                                          saveAllDataAsync();
                                           p.performCommand("sidebar");
                                           openSettingsMainDialog(p);
                                       }
@@ -662,7 +679,10 @@ jobs:
                                   Component.text("Manage your friends list"),
                                   250,
                                   DialogAction.customClick((r, a) -> {
-                                      if (a instanceof Player p) p.performCommand("friends");
+                                      if (a instanceof Player p) {
+                                          p.closeDialog();
+                                          Bukkit.getScheduler().runTask(this, () -> p.performCommand("friends"));
+                                      }
                                   }, ClickCallback.Options.builder().uses(1).build())
                           ));
                       }
@@ -697,7 +717,8 @@ jobs:
                               if (a instanceof Player p) {
                                   playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
                                   PlayerProfile prof = getProfile(p.getUniqueId());
-                                  boolean next = !state;
+                                  boolean current = prof.getBool(key, state);
+                                  boolean next = !current;
                                   prof.booleans.put(key, next);
                                   if (key.equals("night_vision")) {
                                       if (next) {
@@ -706,26 +727,29 @@ jobs:
                                           p.removePotionEffect(PotionEffectType.NIGHT_VISION);
                                       }
                                   }
+                                  saveAllDataAsync();
                                   openSettingsCategoryDialog(p, cat);
                               }
                           }, ClickCallback.Options.builder().uses(1).build()));
               }
 
               private ActionButton dialogCycleBtn(String label, String value, Player player, String cat, String key) {
-                  NamedTextColor valColor = value.equals("OFF") ? NamedTextColor.RED : (value.equals("Anyone") ? NamedTextColor.GREEN : NamedTextColor.YELLOW);
+                  String safeVal = (value == null || value.isBlank()) ? "Anyone" : value;
+                  NamedTextColor valColor = safeVal.equalsIgnoreCase("OFF") ? NamedTextColor.RED : (safeVal.equalsIgnoreCase("Anyone") ? NamedTextColor.GREEN : NamedTextColor.YELLOW);
                   Component text = Component.text(label + ": ", NamedTextColor.WHITE)
-                          .append(Component.text(value, valColor));
+                          .append(Component.text(safeVal, valColor));
                   return ActionButton.create(text, Component.text("Click to cycle (Anyone / Friends/Followed / OFF)"), 250,
                           DialogAction.customClick((r, a) -> {
                               if (a instanceof Player p) {
                                   playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
                                   PlayerProfile prof = getProfile(p.getUniqueId());
-                                  String next = switch (value) {
-                                      case "Anyone" -> "Friends/Followed";
-                                      case "Friends/Followed" -> "OFF";
-                                      default -> "Anyone";
-                                  };
+                                  String current = prof.getStr(key, "Anyone");
+                                  String next;
+                                  if (current.equalsIgnoreCase("Anyone")) next = "Friends/Followed";
+                                  else if (current.equalsIgnoreCase("Friends/Followed") || current.equalsIgnoreCase("Friends") || current.equalsIgnoreCase("Followed")) next = "OFF";
+                                  else next = "Anyone";
                                   prof.strings.put(key, next);
+                                  saveAllDataAsync();
                                   openSettingsCategoryDialog(p, cat);
                               }
                           }, ClickCallback.Options.builder().uses(1).build()));
@@ -842,6 +866,12 @@ jobs:
                   Player sender = event.getPlayer();
 
                   if (label.equals("r") || label.equals("reply") || label.equals("er") || label.equals("ereply")) {
+                      String senderDmMode = getProfile(sender.getUniqueId()).getStr("private_messages", "Anyone");
+                      if (senderDmMode.equalsIgnoreCase("OFF")) {
+                          event.setCancelled(true);
+                          sender.sendMessage(Component.text("You have Private Messages turned OFF in /settings.", NamedTextColor.RED));
+                          return;
+                      }
                       UUID replyTo = lastMessager.get(sender.getUniqueId());
                       if (replyTo == null) return;
                       Player target = Bukkit.getPlayer(replyTo);
@@ -849,7 +879,7 @@ jobs:
                       String dmMode = getProfile(target.getUniqueId()).getStr("private_messages", "Anyone");
                       if (!passesPrivacyRule(target.getUniqueId(), sender.getUniqueId(), dmMode)) {
                           event.setCancelled(true);
-                          sender.sendMessage(Component.text(target.getName() + " has private messages restricted.", NamedTextColor.RED));
+                          sender.sendMessage(Component.text(target.getName() + " has private messages " + (dmMode.equalsIgnoreCase("OFF") ? "disabled." : "restricted to Friends/Followed."), NamedTextColor.RED));
                       } else {
                           lastMessager.put(target.getUniqueId(), sender.getUniqueId());
                       }
@@ -863,26 +893,36 @@ jobs:
                       case "tpa", "etpa", "call", "tpask" -> {
                           if (!canReceiveTpa(sender.getUniqueId(), target.getUniqueId(), false)) {
                               event.setCancelled(true);
-                              sender.sendMessage(Component.text(target.getName() + " is not accepting /tpa requests right now.", NamedTextColor.RED));
+                              String mode = getProfile(target.getUniqueId()).getStr("tp_requests", "Anyone");
+                              sender.sendMessage(Component.text(target.getName() + " is " + (mode.equalsIgnoreCase("OFF") ? "not accepting /tpa requests right now." : "only accepting /tpa requests from Friends/Followed."), NamedTextColor.RED));
                           }
                       }
                       case "tpahere", "etpahere" -> {
                           if (!canReceiveTpa(sender.getUniqueId(), target.getUniqueId(), true)) {
                               event.setCancelled(true);
-                              sender.sendMessage(Component.text(target.getName() + " is not accepting /tpahere requests right now.", NamedTextColor.RED));
+                              String mode = getProfile(target.getUniqueId()).getStr("tphere_requests", "Anyone");
+                              sender.sendMessage(Component.text(target.getName() + " is " + (mode.equalsIgnoreCase("OFF") ? "not accepting /tpahere requests right now." : "only accepting /tpahere requests from Friends/Followed."), NamedTextColor.RED));
                           }
                       }
                       case "pay", "epay", "sendmoney" -> {
                           if (!canReceivePayment(sender.getUniqueId(), target.getUniqueId())) {
                               event.setCancelled(true);
-                              sender.sendMessage(Component.text(target.getName() + " is not accepting payments right now.", NamedTextColor.RED));
+                              String mode = getProfile(target.getUniqueId()).getStr("allow_payments", "Anyone");
+                              sender.sendMessage(Component.text(target.getName() + " is " + (mode.equalsIgnoreCase("OFF") ? "not accepting payments right now." : "only accepting payments from Friends/Followed."), NamedTextColor.RED));
                           }
                       }
-                      case "msg", "tell", "w", "whisper", "m", "pm", "dm", "message", "t", "emsg", "etell", "ew", "ewhisper" -> {
+                      case "msg", "tell", "w", "whisper", "m", "pm", "dm", "message", "t", "directmessage",
+                           "emsg", "etell", "ew", "ewhisper", "em", "epm", "edm", "emessage", "et" -> {
+                          String senderDmMode = getProfile(sender.getUniqueId()).getStr("private_messages", "Anyone");
+                          if (senderDmMode.equalsIgnoreCase("OFF")) {
+                              event.setCancelled(true);
+                              sender.sendMessage(Component.text("You have Private Messages turned OFF in /settings.", NamedTextColor.RED));
+                              return;
+                          }
                           String dmMode = getProfile(target.getUniqueId()).getStr("private_messages", "Anyone");
                           if (!passesPrivacyRule(target.getUniqueId(), sender.getUniqueId(), dmMode)) {
                               event.setCancelled(true);
-                              sender.sendMessage(Component.text(target.getName() + " has private messages restricted.", NamedTextColor.RED));
+                              sender.sendMessage(Component.text(target.getName() + " has private messages " + (dmMode.equalsIgnoreCase("OFF") ? "disabled." : "restricted to Friends/Followed."), NamedTextColor.RED));
                           } else {
                               lastMessager.put(target.getUniqueId(), sender.getUniqueId());
                               lastMessager.put(sender.getUniqueId(), target.getUniqueId());
@@ -942,7 +982,8 @@ jobs:
                   return switch (reason) {
                       case SPAWNER, TRIAL_SPAWNER, SPAWNER_EGG, EGG, DISPENSE_EGG,
                            BREEDING, BUILD_SNOWMAN, BUILD_IRONGOLEM,
-                           BUILD_WITHER, CURED, SHEARED -> true;
+                           BUILD_WITHER, CURED, SHEARED, COMMAND, CUSTOM,
+                           BUCKET, SHOULDER_ENTITY -> true;
                       default -> false;
                   };
               }
@@ -992,6 +1033,7 @@ jobs:
                   List<Player> list = new ArrayList<>();
                   double r2 = radius * radius;
                   for (Player p : loc.getWorld().getPlayers()) {
+                      if (p.getGameMode() == GameMode.SPECTATOR || p.hasMetadata("vanished")) continue;
                       if (p.getLocation().distanceSquared(loc) <= r2) {
                           list.add(p);
                       }
@@ -1117,40 +1159,65 @@ jobs:
                           }
                           ConfigurationSection strSec = sec.getConfigurationSection("strings");
                           if (strSec != null) {
-                              for (String k : strSec.getKeys(false)) prof.strings.put(k, strSec.getString(k));
+                              for (String k : strSec.getKeys(false)) {
+                                  String v = strSec.getString(k);
+                                  if (v != null && !v.isBlank()) prof.strings.put(k, v);
+                              }
                           }
                           profiles.put(uuid, prof);
                       } catch (Exception ignored) {}
                   }
               }
 
-              private void saveAllData() {
-                  dataConfig = new YamlConfiguration();
+              private YamlConfiguration buildDataSnapshot() {
+                  YamlConfiguration snap = new YamlConfiguration();
                   for (Map.Entry<UUID, PlayerProfile> entry : profiles.entrySet()) {
                       String base = entry.getKey().toString();
                       PlayerProfile p = entry.getValue();
-                      dataConfig.set(base + ".kills", p.kills);
-                      dataConfig.set(base + ".deaths", p.deaths);
-                      dataConfig.set(base + ".mobKills", p.mobKills);
-                      dataConfig.set(base + ".blocksPlaced", p.blocksPlaced);
-                      dataConfig.set(base + ".blocksBroken", p.blocksBroken);
-                      dataConfig.set(base + ".sins", p.sins);
-                      dataConfig.set(base + ".trackedStatsPlayers", new ArrayList<>(p.trackedStatsPlayers));
+                      snap.set(base + ".kills", p.kills);
+                      snap.set(base + ".deaths", p.deaths);
+                      snap.set(base + ".mobKills", p.mobKills);
+                      snap.set(base + ".blocksPlaced", p.blocksPlaced);
+                      snap.set(base + ".blocksBroken", p.blocksBroken);
+                      snap.set(base + ".sins", p.sins);
+                      snap.set(base + ".trackedStatsPlayers", new ArrayList<>(p.trackedStatsPlayers));
                       List<String> friendStrs = new ArrayList<>();
                       for (UUID fid : p.friends) friendStrs.add(fid.toString());
-                      dataConfig.set(base + ".friends", friendStrs);
+                      snap.set(base + ".friends", friendStrs);
                       for (Map.Entry<String, Boolean> b : p.booleans.entrySet()) {
-                          dataConfig.set(base + ".booleans." + b.getKey(), b.getValue());
+                          snap.set(base + ".booleans." + b.getKey(), b.getValue());
                       }
                       for (Map.Entry<String, String> s : p.strings.entrySet()) {
-                          dataConfig.set(base + ".strings." + s.getKey(), s.getValue());
+                          if (s.getValue() != null) snap.set(base + ".strings." + s.getKey(), s.getValue());
                       }
                   }
-                  try {
-                      dataConfig.save(dataFile);
-                  } catch (IOException e) {
-                      getLogger().severe("Failed saving playerdata.yml: " + e.getMessage());
+                  return snap;
+              }
+
+              private void saveAllData() {
+                  YamlConfiguration snap = buildDataSnapshot();
+                  dataConfig = snap;
+                  synchronized (fileLock) {
+                      try {
+                          snap.save(dataFile);
+                      } catch (IOException e) {
+                          getLogger().severe("Failed saving playerdata.yml: " + e.getMessage());
+                      }
                   }
+              }
+
+              private void saveAllDataAsync() {
+                  YamlConfiguration snap = buildDataSnapshot();
+                  dataConfig = snap;
+                  Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+                      synchronized (fileLock) {
+                          try {
+                              snap.save(dataFile);
+                          } catch (IOException e) {
+                              getLogger().severe("Failed saving playerdata.yml async: " + e.getMessage());
+                          }
+                      }
+                  });
               }
 
               private static class PlayerProfile {
@@ -1170,7 +1237,8 @@ jobs:
                   }
 
                   String getStr(String key, String def) {
-                      return strings.getOrDefault(key, def);
+                      String v = strings.get(key);
+                      return (v == null || v.isBlank()) ? def : v;
                   }
               }
           }
@@ -1182,5 +1250,5 @@ jobs:
       - name: Upload Plugin JAR
         uses: actions/upload-artifact@v4
         with:
-          name: StrudSMPCore-1.2.8
-          path: target/StrudSMPCore-1.2.8.jar
+          name: StrudSMPCore-1.2.9
+          path: target/StrudSMPCore-1.2.9.jar
