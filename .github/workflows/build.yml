@@ -18,11 +18,11 @@ jobs:
           mkdir -p src/main/java/com/strudsen/core src/main/resources
           cat << 'EOF' > src/main/resources/plugin.yml
           name: StrudSMPCore
-          version: 1.2.7
+          version: 1.2.8
           main: com.strudsen.core.StrudSMPCore
           api-version: '1.21'
           description: Strud SMP Player Stats, Rank-Multiplied Sins, /sinbal, /afk, and Dialog Settings
-          softdepend: [StrudEconomy, DonutEconomy, StrudsSpawners, StrudsHomes, StrudsRTP, StrudsCombat, StrudsTPA, StrudsRanks, floodgate, Geyser-Spigot]
+          softdepend: [StrudEconomy, DonutEconomy, StrudFriends, StrudsSpawners, StrudsHomes, StrudsRTP, StrudsCombat, StrudsTPA, StrudsRanks, floodgate, Geyser-Spigot]
           commands:
             settings:
               description: Opens the Strud SMP Settings menu
@@ -53,7 +53,7 @@ jobs:
               <modelVersion>4.0.0</modelVersion>
               <groupId>com.strudsen</groupId>
               <artifactId>StrudSMPCore</artifactId>
-              <version>1.2.7</version>
+              <version>1.2.8</version>
               <packaging>jar</packaging>
               <properties>
                   <maven.compiler.source>21</maven.compiler.source>
@@ -162,6 +162,7 @@ jobs:
               private final Map<UUID, Long> afkSinceMs = new HashMap<>();
               private final Map<UUID, Location> afkAnchorLoc = new HashMap<>();
               private final Map<UUID, Long> lastPassiveSinMs = new HashMap<>();
+              private final Map<UUID, UUID> lastMessager = new HashMap<>();
               private NamespacedKey actionKey;
               private NamespacedKey targetKey;
 
@@ -188,7 +189,16 @@ jobs:
 
               public boolean isFriend(UUID owner, UUID other) {
                   if (owner.equals(other)) return true;
-                  return getProfile(owner).friends.contains(other);
+                  if (getProfile(owner).friends.contains(other)) return true;
+                  Plugin fr = Bukkit.getPluginManager().getPlugin("StrudFriends");
+                  if (fr != null && fr.isEnabled()) {
+                      try {
+                          Method m = fr.getClass().getMethod("isFollowing", UUID.class, UUID.class);
+                          Object res = m.invoke(fr, owner, other);
+                          if (res instanceof Boolean b && b) return true;
+                      } catch (Exception ignored) {}
+                  }
+                  return false;
               }
 
               public boolean canReceivePayment(UUID sender, UUID target) {
@@ -293,7 +303,7 @@ jobs:
                   });
 
                   Bukkit.getScheduler().runTaskTimer(this, this::saveAllData, 2400L, 2400L);
-                  getLogger().info("StrudSMPCore v1.2.7 enabled! Dialog /settings + AH Confirm + Pearl Death Toggle.");
+                  getLogger().info("StrudSMPCore v1.2.8 enabled! Dialog /settings + AH Confirm + Pearl Death Toggle.");
               }
 
               @Override
@@ -820,7 +830,7 @@ jobs:
 
               // ==================== PRIVACY & CHAT ENFORCEMENT ====================
 
-              @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+              @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
               public void onCommandPrivacy(PlayerCommandPreprocessEvent event) {
                   String raw = event.getMessage().trim();
                   if (!raw.startsWith("/")) return;
@@ -830,11 +840,27 @@ jobs:
                   int colon = label.indexOf(':');
                   if (colon >= 0) label = label.substring(colon + 1);
                   Player sender = event.getPlayer();
-                  if (sender.isOp()) return;
+
+                  if (label.equals("r") || label.equals("reply") || label.equals("er") || label.equals("ereply")) {
+                      UUID replyTo = lastMessager.get(sender.getUniqueId());
+                      if (replyTo == null) return;
+                      Player target = Bukkit.getPlayer(replyTo);
+                      if (target == null || target.equals(sender)) return;
+                      String dmMode = getProfile(target.getUniqueId()).getStr("private_messages", "Anyone");
+                      if (!passesPrivacyRule(target.getUniqueId(), sender.getUniqueId(), dmMode)) {
+                          event.setCancelled(true);
+                          sender.sendMessage(Component.text(target.getName() + " has private messages restricted.", NamedTextColor.RED));
+                      } else {
+                          lastMessager.put(target.getUniqueId(), sender.getUniqueId());
+                      }
+                      return;
+                  }
+
                   Player target = Bukkit.getPlayerExact(parts[1]);
+                  if (target == null) target = Bukkit.getPlayer(parts[1]);
                   if (target == null || target.equals(sender)) return;
                   switch (label) {
-                      case "tpa", "etpa" -> {
+                      case "tpa", "etpa", "call", "tpask" -> {
                           if (!canReceiveTpa(sender.getUniqueId(), target.getUniqueId(), false)) {
                               event.setCancelled(true);
                               sender.sendMessage(Component.text(target.getName() + " is not accepting /tpa requests right now.", NamedTextColor.RED));
@@ -846,11 +872,20 @@ jobs:
                               sender.sendMessage(Component.text(target.getName() + " is not accepting /tpahere requests right now.", NamedTextColor.RED));
                           }
                       }
-                      case "msg", "tell", "w", "whisper", "emsg", "etell", "ew", "ewhisper" -> {
+                      case "pay", "epay", "sendmoney" -> {
+                          if (!canReceivePayment(sender.getUniqueId(), target.getUniqueId())) {
+                              event.setCancelled(true);
+                              sender.sendMessage(Component.text(target.getName() + " is not accepting payments right now.", NamedTextColor.RED));
+                          }
+                      }
+                      case "msg", "tell", "w", "whisper", "m", "pm", "dm", "message", "t", "emsg", "etell", "ew", "ewhisper" -> {
                           String dmMode = getProfile(target.getUniqueId()).getStr("private_messages", "Anyone");
                           if (!passesPrivacyRule(target.getUniqueId(), sender.getUniqueId(), dmMode)) {
                               event.setCancelled(true);
                               sender.sendMessage(Component.text(target.getName() + " has private messages restricted.", NamedTextColor.RED));
+                          } else {
+                              lastMessager.put(target.getUniqueId(), sender.getUniqueId());
+                              lastMessager.put(sender.getUniqueId(), target.getUniqueId());
                           }
                       }
                   }
@@ -1147,5 +1182,5 @@ jobs:
       - name: Upload Plugin JAR
         uses: actions/upload-artifact@v4
         with:
-          name: StrudSMPCore-1.2.7
-          path: target/StrudSMPCore-1.2.7.jar
+          name: StrudSMPCore-1.2.8
+          path: target/StrudSMPCore-1.2.8.jar
