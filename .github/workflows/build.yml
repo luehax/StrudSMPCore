@@ -18,7 +18,7 @@ jobs:
           mkdir -p src/main/java/com/strudsen/core src/main/resources
           cat << 'EOF' > src/main/resources/plugin.yml
           name: StrudSMPCore
-          version: 1.2.10
+          version: 1.2.11
           main: com.strudsen.core.StrudSMPCore
           api-version: '1.21'
           description: Strud SMP Player Stats, Rank-Multiplied Sins, /sinbal, /afk, and Dialog Settings
@@ -53,7 +53,7 @@ jobs:
               <modelVersion>4.0.0</modelVersion>
               <groupId>com.strudsen</groupId>
               <artifactId>StrudSMPCore</artifactId>
-              <version>1.2.10</version>
+              <version>1.2.11</version>
               <packaging>jar</packaging>
               <properties>
                   <maven.compiler.source>21</maven.compiler.source>
@@ -117,11 +117,16 @@ jobs:
           import org.bukkit.command.TabCompleter;
           import org.bukkit.configuration.ConfigurationSection;
           import org.bukkit.configuration.file.YamlConfiguration;
+          import org.bukkit.entity.Boss;
           import org.bukkit.entity.EnderPearl;
+          import org.bukkit.entity.Enemy;
           import org.bukkit.entity.Entity;
           import org.bukkit.entity.EntityType;
           import org.bukkit.entity.Mob;
+          import org.bukkit.entity.Phantom;
           import org.bukkit.entity.Player;
+          import org.bukkit.entity.Tameable;
+          import org.bukkit.metadata.MetadataValue;
           import org.bukkit.event.EventHandler;
           import org.bukkit.event.EventPriority;
           import org.bukkit.event.Listener;
@@ -314,7 +319,7 @@ jobs:
                   });
 
                   Bukkit.getScheduler().runTaskTimer(this, this::saveAllData, 2400L, 2400L);
-                  getLogger().info("StrudSMPCore v1.2.10 enabled! Dialog /settings + AH Confirm + Pearl Death Toggle.");
+                  getLogger().info("StrudSMPCore v1.2.11 enabled! Dialog /settings + AH Confirm + Pearl Death Toggle.");
               }
 
               @Override
@@ -583,7 +588,7 @@ jobs:
                           ActionButton.create(
                                   settingsLabel("slime_ball", "Mob Spawns: ")
                                           .append(Component.text(mobsOn ? "ON" : "OFF", mobsOn ? NamedTextColor.GREEN : NamedTextColor.RED)),
-                                  Component.text("Blocks ALL mobs (Ghasts, Hoglins, Magma Cubes, Endermites & Overworld mobs) within 160 blocks unless a nearby player has it ON"),
+                                  Component.text("Blocks natural mob spawns (Ghasts, Hoglins, Magma Cubes, Endermites & Overworld mobs) around you when OFF (spawners & farms still work)"),
                                   150,
                                   DialogAction.customClick((r, a) -> {
                                       if (a instanceof Player p) {
@@ -591,6 +596,9 @@ jobs:
                                           PlayerProfile liveProf = getProfile(p.getUniqueId());
                                           boolean nextMobs = !liveProf.getBool("mob_spawns", true);
                                           liveProf.booleans.put("mob_spawns", nextMobs);
+                                          if (!nextMobs) {
+                                              clearNearbyNaturalHostiles(p, 96.0);
+                                          }
                                           saveAllDataAsync();
                                           openSettingsMainDialog(p);
                                       }
@@ -726,6 +734,10 @@ jobs:
                                       } else {
                                           p.removePotionEffect(PotionEffectType.NIGHT_VISION);
                                       }
+                                  } else if (key.equals("mob_spawns") && !next) {
+                                      clearNearbyNaturalHostiles(p, 96.0);
+                                  } else if (key.equals("phantom_spawning") && !next) {
+                                      clearNearbyNaturalPhantoms(p, 96.0);
                                   }
                                   saveAllDataAsync();
                                   openSettingsCategoryDialog(p, cat);
@@ -979,6 +991,7 @@ jobs:
               // ==================== MOB SPAWN TOGGLE ====================
 
               private boolean isPlayerFarmOrAdminSpawn(CreatureSpawnEvent.SpawnReason reason) {
+                  if (reason == null) return false;
                   return switch (reason) {
                       case SPAWNER, TRIAL_SPAWNER, SPAWNER_EGG, EGG, DISPENSE_EGG,
                            BREEDING, BUILD_SNOWMAN, BUILD_IRONGOLEM,
@@ -988,34 +1001,91 @@ jobs:
                   };
               }
 
-              private boolean shouldBlockSpawnAt(Location loc, EntityType type) {
-                  if (loc == null || loc.getWorld() == null) return false;
-                  List<Player> nearby = getNearbyPlayers(loc, 160.0);
-                  if (nearby.isEmpty()) return false;
-                  boolean anyHasMobsOn = false;
-                  for (Player p : nearby) {
-                      if (getProfile(p.getUniqueId()).getBool("mob_spawns", true)) {
-                          anyHasMobsOn = true;
-                          break;
-                      }
-                  }
-                  if (!anyHasMobsOn) return true;
-                  if (type == EntityType.PHANTOM) {
-                      for (Player p : nearby) {
-                          PlayerProfile prof = getProfile(p.getUniqueId());
-                          if (prof.getBool("mob_spawns", true) && prof.getBool("phantom_spawning", true)) {
-                              return false;
-                          }
-                      }
-                      return true;
+              private boolean isPlayerVanished(Player p) {
+                  if (p == null) return false;
+                  for (MetadataValue meta : p.getMetadata("vanished")) {
+                      if (meta.asBoolean()) return true;
                   }
                   return false;
+              }
+
+              private Player findControllingPlayer(Location loc, double radius) {
+                  if (loc == null || loc.getWorld() == null) return null;
+                  double r2 = radius * radius;
+                  Player closestNormal = null;
+                  double closestNormalDist2 = Double.MAX_VALUE;
+                  Player closestHidden = null;
+                  double closestHiddenDist2 = Double.MAX_VALUE;
+                  for (Player p : loc.getWorld().getPlayers()) {
+                      if (!p.isOnline()) continue;
+                      double d2 = p.getLocation().distanceSquared(loc);
+                      if (d2 > r2) continue;
+                      boolean hidden = (p.getGameMode() == GameMode.SPECTATOR) || isPlayerVanished(p);
+                      if (hidden) {
+                          if (d2 < closestHiddenDist2) {
+                              closestHiddenDist2 = d2;
+                              closestHidden = p;
+                          }
+                      } else {
+                          if (d2 < closestNormalDist2) {
+                              closestNormalDist2 = d2;
+                              closestNormal = p;
+                          }
+                      }
+                  }
+                  // Prefer visible Survival/Creative players; fall back to a vanished/spectator player if no one else is nearby
+                  return closestNormal != null ? closestNormal : closestHidden;
+              }
+
+              private boolean shouldBlockSpawnAt(Location loc, EntityType type, CreatureSpawnEvent.SpawnReason reason) {
+                  if (loc == null || loc.getWorld() == null) return false;
+                  if (type == EntityType.ENDER_DRAGON || type == EntityType.WITHER) return false;
+                  double radius = (reason == CreatureSpawnEvent.SpawnReason.CHUNK_GEN) ? 256.0 : 160.0;
+                  Player controller = findControllingPlayer(loc, radius);
+                  if (controller == null) return false;
+                  PlayerProfile prof = getProfile(controller.getUniqueId());
+                  if (!prof.getBool("mob_spawns", true)) return true;
+                  if (type == EntityType.PHANTOM && !prof.getBool("phantom_spawning", true)) return true;
+                  return false;
+              }
+
+              private void clearNearbyNaturalHostiles(Player player, double radius) {
+                  if (player == null || !player.isOnline()) return;
+                  for (Entity ent : player.getNearbyEntities(radius, radius, radius)) {
+                      if (!(ent instanceof Mob mob) || !(ent instanceof Enemy)) continue;
+                      if (ent instanceof Boss || ent.getType() == EntityType.WARDEN || ent.getType() == EntityType.ELDER_GUARDIAN) continue;
+                      if (mob.customName() != null || mob.isPersistent() || mob.isLeashed()) continue;
+                      if (mob instanceof Tameable t && t.isTamed()) continue;
+                      CreatureSpawnEvent.SpawnReason sr = mob.getEntitySpawnReason();
+                      if (sr != null && isPlayerFarmOrAdminSpawn(sr)) continue;
+                      Player controller = findControllingPlayer(mob.getLocation(), 160.0);
+                      if (controller != null && !getProfile(controller.getUniqueId()).getBool("mob_spawns", true)) {
+                          mob.remove();
+                      }
+                  }
+              }
+
+              private void clearNearbyNaturalPhantoms(Player player, double radius) {
+                  if (player == null || !player.isOnline()) return;
+                  for (Entity ent : player.getNearbyEntities(radius, radius, radius)) {
+                      if (!(ent instanceof Phantom phantom)) continue;
+                      if (phantom.customName() != null || phantom.isPersistent()) continue;
+                      CreatureSpawnEvent.SpawnReason sr = phantom.getEntitySpawnReason();
+                      if (sr != null && isPlayerFarmOrAdminSpawn(sr)) continue;
+                      Player controller = findControllingPlayer(phantom.getLocation(), 160.0);
+                      if (controller != null) {
+                          PlayerProfile prof = getProfile(controller.getUniqueId());
+                          if (!prof.getBool("mob_spawns", true) || !prof.getBool("phantom_spawning", true)) {
+                              phantom.remove();
+                          }
+                      }
+                  }
               }
 
               @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
               public void onPreCreatureSpawn(PreCreatureSpawnEvent event) {
                   if (isPlayerFarmOrAdminSpawn(event.getReason())) return;
-                  if (shouldBlockSpawnAt(event.getSpawnLocation(), event.getType())) {
+                  if (shouldBlockSpawnAt(event.getSpawnLocation(), event.getType(), event.getReason())) {
                       event.setCancelled(true);
                   }
               }
@@ -1024,21 +1094,9 @@ jobs:
               public void onCreatureSpawn(CreatureSpawnEvent event) {
                   if (!(event.getEntity() instanceof Mob)) return;
                   if (isPlayerFarmOrAdminSpawn(event.getSpawnReason())) return;
-                  if (shouldBlockSpawnAt(event.getLocation(), event.getEntityType())) {
+                  if (shouldBlockSpawnAt(event.getLocation(), event.getEntityType(), event.getSpawnReason())) {
                       event.setCancelled(true);
                   }
-              }
-
-              private List<Player> getNearbyPlayers(Location loc, double radius) {
-                  List<Player> list = new ArrayList<>();
-                  double r2 = radius * radius;
-                  for (Player p : loc.getWorld().getPlayers()) {
-                      if (p.getGameMode() == GameMode.SPECTATOR || p.hasMetadata("vanished")) continue;
-                      if (p.getLocation().distanceSquared(loc) <= r2) {
-                          list.add(p);
-                      }
-                  }
-                  return list;
               }
 
               // ==================== DEATH, STATS & HELPERS ====================
@@ -1250,5 +1308,5 @@ jobs:
       - name: Upload Plugin JAR
         uses: actions/upload-artifact@v4
         with:
-          name: StrudSMPCore-1.2.10
-          path: target/StrudSMPCore-1.2.10.jar
+          name: StrudSMPCore-1.2.11
+          path: target/StrudSMPCore-1.2.11.jar
