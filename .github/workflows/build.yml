@@ -502,6 +502,13 @@ jobs:
 
               // ==================== DIALOG /SETTINGS GUI ====================
 
+              private static Component settingsLabel(String sprite, String label) {
+                  return Component.object(net.kyori.adventure.text.object.ObjectContents.sprite(
+                          net.kyori.adventure.key.Key.key("minecraft:items"),
+                          net.kyori.adventure.key.Key.key("minecraft:item/" + sprite)))
+                          .append(Component.text(" " + label, NamedTextColor.WHITE));
+              }
+
               public void openSettingsMainDialog(Player player) {
                   PlayerProfile prof = getProfile(player.getUniqueId());
                   boolean mobsOn = prof.getBool("mob_spawns", true);
@@ -509,9 +516,9 @@ jobs:
 
                   List<ActionButton> buttons = List.of(
                           ActionButton.create(
-                                  Component.text("\ud83d\udcac Chat & Messages", NamedTextColor.WHITE),
+                                  settingsLabel("oak_sign", "Chat"),
                                   Component.text("Private messages, Public chat, Join & Death broadcasts"),
-                                  160,
+                                  150,
                                   DialogAction.customClick((r, a) -> {
                                       if (a instanceof Player p) {
                                           playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
@@ -520,9 +527,9 @@ jobs:
                                   }, ClickCallback.Options.builder().uses(1).build())
                           ),
                           ActionButton.create(
-                                  Component.text("\ud83d\udd14 Notifications", NamedTextColor.WHITE),
+                                  settingsLabel("bell", "Notifications"),
                                   Component.text("Pay alerts & UI click sounds"),
-                                  160,
+                                  150,
                                   DialogAction.customClick((r, a) -> {
                                       if (a instanceof Player p) {
                                           playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
@@ -531,10 +538,32 @@ jobs:
                                   }, ClickCallback.Options.builder().uses(1).build())
                           ),
                           ActionButton.create(
-                                  Component.text("\ud83d\udc7e Mob Spawns: ", NamedTextColor.WHITE)
-                                          .append(Component.text(mobsOn ? "ON" : "OFF", mobsOn ? NamedTextColor.GREEN : NamedTextColor.RED, TextDecoration.BOLD)),
+                                  settingsLabel("ender_pearl", "Privacy"),
+                                  Component.text("TPA, TPAHere & Allow Payments privacy"),
+                                  150,
+                                  DialogAction.customClick((r, a) -> {
+                                      if (a instanceof Player p) {
+                                          playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
+                                          openSettingsCategoryDialog(p, "PRIVACY");
+                                      }
+                                  }, ClickCallback.Options.builder().uses(1).build())
+                          ),
+                          ActionButton.create(
+                                  settingsLabel("iron_pickaxe", "General"),
+                                  Component.text("Confirm AH Purchase, Destroy Pearl on Death & /friends"),
+                                  150,
+                                  DialogAction.customClick((r, a) -> {
+                                      if (a instanceof Player p) {
+                                          playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
+                                          openSettingsCategoryDialog(p, "GENERAL");
+                                      }
+                                  }, ClickCallback.Options.builder().uses(1).build())
+                          ),
+                          ActionButton.create(
+                                  settingsLabel("slime_ball", "Mob Spawns: ")
+                                          .append(Component.text(mobsOn ? "ON" : "OFF", mobsOn ? NamedTextColor.GREEN : NamedTextColor.RED)),
                                   Component.text("Blocks ALL mobs (Ghasts, Hoglins, Magma Cubes, Endermites & Overworld mobs) within 160 blocks unless a nearby player has it ON"),
-                                  160,
+                                  150,
                                   DialogAction.customClick((r, a) -> {
                                       if (a instanceof Player p) {
                                           playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
@@ -544,9 +573,9 @@ jobs:
                                   }, ClickCallback.Options.builder().uses(1).build())
                           ),
                           ActionButton.create(
-                                  Component.text("\ud83d\udd2d Visuals", NamedTextColor.WHITE),
+                                  settingsLabel("brush", "Visuals"),
                                   Component.text("Night Vision & Phantom visibility"),
-                                  160,
+                                  150,
                                   DialogAction.customClick((r, a) -> {
                                       if (a instanceof Player p) {
                                           playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
@@ -555,21 +584,10 @@ jobs:
                                   }, ClickCallback.Options.builder().uses(1).build())
                           ),
                           ActionButton.create(
-                                  Component.text("\ud83d\udd12 Privacy", NamedTextColor.WHITE),
-                                  Component.text("TPA, TPAHere & Allow Payments privacy"),
-                                  160,
-                                  DialogAction.customClick((r, a) -> {
-                                      if (a instanceof Player p) {
-                                          playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
-                                          openSettingsCategoryDialog(p, "PRIVACY");
-                                      }
-                                  }, ClickCallback.Options.builder().uses(1).build())
-                          ),
-                          ActionButton.create(
-                                  Component.text("\ud83d\udccb Scoreboard: ", NamedTextColor.WHITE)
-                                          .append(Component.text(sbOn ? "ON" : "OFF", sbOn ? NamedTextColor.GREEN : NamedTextColor.RED, TextDecoration.BOLD)),
+                                  settingsLabel("paper", "Scoreboard: ")
+                                          .append(Component.text(sbOn ? "ON" : "OFF", sbOn ? NamedTextColor.GREEN : NamedTextColor.RED)),
                                   Component.text("Toggle your StrudEconomy sidebar scoreboard"),
-                                  160,
+                                  150,
                                   DialogAction.customClick((r, a) -> {
                                       if (a instanceof Player p) {
                                           playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
@@ -578,24 +596,17 @@ jobs:
                                           openSettingsMainDialog(p);
                                       }
                                   }, ClickCallback.Options.builder().uses(1).build())
-                          ),
-                          ActionButton.create(
-                                  Component.text("⚙ General", NamedTextColor.WHITE),
-                                  Component.text("Confirm AH Purchase, Destroy Pearl on Death & /friends"),
-                                  160,
-                                  DialogAction.customClick((r, a) -> {
-                                      if (a instanceof Player p) {
-                                          playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
-                                          openSettingsCategoryDialog(p, "GENERAL");
-                                      }
-                                  }, ClickCallback.Options.builder().uses(1).build())
                           )
                   );
 
-                  ActionButton closeBtn = ActionButton.create(Component.text("Done", NamedTextColor.WHITE), null, 140, null);
+                  ActionButton closeBtn = ActionButton.create(Component.text("Done", NamedTextColor.WHITE), null, 140,
+                          DialogAction.customClick((r, a) -> {
+                              if (a instanceof Player p) p.closeDialog();
+                          }, ClickCallback.Options.builder().uses(1).build()));
                   Dialog dialog = Dialog.create(builder -> builder.empty()
-                          .base(DialogBase.builder(Component.text(player.getName() + " — Settings", NamedTextColor.WHITE))
-                                  .body(List.of(DialogBody.plainMessage(Component.text("Select a category or toggle core settings below:", NamedTextColor.GRAY))))
+                          .base(DialogBase.builder(Component.text("Settings", NamedTextColor.WHITE))
+                                  .pause(false).afterAction(DialogBase.DialogAfterAction.NONE)
+                                  .body(List.of(DialogBody.plainMessage(Component.text("Choose a category to change your StrudSMP settings", NamedTextColor.GRAY))))
                                   .build())
                           .type(DialogType.multiAction(buttons).exitAction(closeBtn).columns(2).build())
                   );
@@ -608,38 +619,38 @@ jobs:
                   String title;
                   switch (cat) {
                       case "CHAT" -> {
-                          title = "Settings — Chat";
+                          title = "Settings - Chat";
                           buttons.add(dialogCycleBtn("Private Messages", prof.getStr("private_messages", "Anyone"), player, cat, "private_messages"));
                           buttons.add(dialogToggleBtn("Public Chat", prof.getBool("public_chat", true), player, cat, "public_chat"));
                           buttons.add(dialogCycleBtn("Join / Leave Messages", prof.getStr("join_leave_messages", "Anyone"), player, cat, "join_leave_messages"));
                           buttons.add(dialogCycleBtn("Death Messages", prof.getStr("death_messages", "Anyone"), player, cat, "death_messages"));
                       }
                       case "NOTIFICATIONS" -> {
-                          title = "Settings — Notifications";
+                          title = "Settings - Notifications";
                           buttons.add(dialogToggleBtn("Pay Alerts", prof.getBool("pay_alerts", true), player, cat, "pay_alerts"));
                           buttons.add(dialogToggleBtn("Server Sounds", prof.getBool("server_sounds", true), player, cat, "server_sounds"));
                       }
                       case "VISUALS" -> {
-                          title = "Settings — Visuals";
+                          title = "Settings - Visuals";
                           buttons.add(dialogToggleBtn("Night Vision", prof.getBool("night_vision", false), player, cat, "night_vision"));
                           buttons.add(dialogToggleBtn("Phantom Spawning", prof.getBool("phantom_spawning", true), player, cat, "phantom_spawning"));
                       }
                       case "PRIVACY" -> {
-                          title = "Settings — Privacy";
+                          title = "Settings - Privacy";
                           buttons.add(dialogCycleBtn("TPA Requests", prof.getStr("tp_requests", "Anyone"), player, cat, "tp_requests"));
                           buttons.add(dialogCycleBtn("TPAHere Requests", prof.getStr("tphere_requests", "Anyone"), player, cat, "tphere_requests"));
                           buttons.add(dialogCycleBtn("Allow Payments", prof.getStr("allow_payments", "Anyone"), player, cat, "allow_payments"));
                       }
                       default -> {
-                          title = "Settings — General";
+                          title = "Settings - General";
                           buttons.add(dialogToggleBtn("Confirm AH Purchase", prof.getBool("ah_confirm_purchase", true), player, cat, "ah_confirm_purchase"));
                           buttons.add(dialogToggleBtn("Confirm ItemShop Purchase", prof.getBool("itemshop_confirm_purchase", true), player, cat, "itemshop_confirm_purchase"));
                           buttons.add(dialogToggleBtn("Mob Spawns", prof.getBool("mob_spawns", true), player, cat, "mob_spawns"));
                           buttons.add(dialogToggleBtn("Destroy Pearl on Death", prof.getBool("destroy_pearl_death", false), player, cat, "destroy_pearl_death"));
                           buttons.add(ActionButton.create(
-                                  Component.text("Open Friends Menu →", NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD),
+                                  Component.text("Open Friends Menu →", NamedTextColor.WHITE),
                                   Component.text("Manage your friends list"),
-                                  220,
+                                  250,
                                   DialogAction.customClick((r, a) -> {
                                       if (a instanceof Player p) p.performCommand("friends");
                                   }, ClickCallback.Options.builder().uses(1).build())
@@ -648,9 +659,9 @@ jobs:
                   }
 
                   ActionButton backBtn = ActionButton.create(
-                          Component.text("Back", NamedTextColor.WHITE),
+                          Component.text("Back", NamedTextColor.GRAY),
                           null,
-                          160,
+                          250,
                           DialogAction.customClick((r, a) -> {
                               if (a instanceof Player p) {
                                   playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
@@ -661,7 +672,7 @@ jobs:
 
                   Dialog dialog = Dialog.create(builder -> builder.empty()
                           .base(DialogBase.builder(Component.text(title, NamedTextColor.WHITE))
-                                  .body(List.of(DialogBody.plainMessage(Component.text("Click any option to update it live:", NamedTextColor.GRAY))))
+                                  .pause(false).afterAction(DialogBase.DialogAfterAction.NONE)
                                   .build())
                           .type(DialogType.multiAction(buttons).exitAction(backBtn).columns(1).build())
                   );
@@ -670,8 +681,8 @@ jobs:
 
               private ActionButton dialogToggleBtn(String label, boolean state, Player player, String cat, String key) {
                   Component text = Component.text(label + ": ", NamedTextColor.WHITE)
-                          .append(Component.text(state ? "ON" : "OFF", state ? NamedTextColor.GREEN : NamedTextColor.RED, TextDecoration.BOLD));
-                  return ActionButton.create(text, Component.text("Click to toggle " + label), 220,
+                          .append(Component.text(state ? "ON" : "OFF", state ? NamedTextColor.GREEN : NamedTextColor.RED));
+                  return ActionButton.create(text, Component.text("Toggle " + label, NamedTextColor.GRAY), 250,
                           DialogAction.customClick((r, a) -> {
                               if (a instanceof Player p) {
                                   playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
@@ -693,8 +704,8 @@ jobs:
               private ActionButton dialogCycleBtn(String label, String value, Player player, String cat, String key) {
                   NamedTextColor valColor = value.equals("OFF") ? NamedTextColor.RED : (value.equals("Anyone") ? NamedTextColor.GREEN : NamedTextColor.YELLOW);
                   Component text = Component.text(label + ": ", NamedTextColor.WHITE)
-                          .append(Component.text(value, valColor, TextDecoration.BOLD));
-                  return ActionButton.create(text, Component.text("Click to cycle (Anyone / Friends/Followed / OFF)"), 220,
+                          .append(Component.text(value, valColor));
+                  return ActionButton.create(text, Component.text("Click to cycle (Anyone / Friends/Followed / OFF)"), 250,
                           DialogAction.customClick((r, a) -> {
                               if (a instanceof Player p) {
                                   playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
