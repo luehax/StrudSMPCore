@@ -18,7 +18,7 @@ jobs:
           mkdir -p src/main/java/com/strudsen/core src/main/resources
           cat << 'EOF' > src/main/resources/plugin.yml
           name: StrudSMPCore
-          version: 1.2.9
+          version: 1.2.10
           main: com.strudsen.core.StrudSMPCore
           api-version: '1.21'
           description: Strud SMP Player Stats, Rank-Multiplied Sins, /sinbal, /afk, and Dialog Settings
@@ -53,7 +53,7 @@ jobs:
               <modelVersion>4.0.0</modelVersion>
               <groupId>com.strudsen</groupId>
               <artifactId>StrudSMPCore</artifactId>
-              <version>1.2.9</version>
+              <version>1.2.10</version>
               <packaging>jar</packaging>
               <properties>
                   <maven.compiler.source>21</maven.compiler.source>
@@ -198,7 +198,7 @@ jobs:
                           Method m = fr.getClass().getMethod("isFollowing", UUID.class, UUID.class);
                           Object res = m.invoke(fr, owner, other);
                           if (res instanceof Boolean b && b) return true;
-                      } catch (Exception ignored) {}
+                      } catch (Throwable ignored) {}
                   }
                   return false;
               }
@@ -314,7 +314,7 @@ jobs:
                   });
 
                   Bukkit.getScheduler().runTaskTimer(this, this::saveAllData, 2400L, 2400L);
-                  getLogger().info("StrudSMPCore v1.2.9 enabled! Dialog /settings + AH Confirm + Pearl Death Toggle.");
+                  getLogger().info("StrudSMPCore v1.2.10 enabled! Dialog /settings + AH Confirm + Pearl Death Toggle.");
               }
 
               @Override
@@ -341,7 +341,7 @@ jobs:
                           Method m = ranks.getClass().getMethod("getSinMultiplier", UUID.class);
                           Object res = m.invoke(ranks, uuid);
                           if (res instanceof Integer mult && mult >= 1) return mult;
-                      } catch (Exception ignored) {}
+                      } catch (Throwable ignored) {}
                   }
                   return 1;
               }
@@ -353,7 +353,7 @@ jobs:
                           Method m = eco.getClass().getMethod("getBalance", UUID.class);
                           Object res = m.invoke(eco, uuid);
                           if (res instanceof Long bal) return bal;
-                      } catch (Exception ignored) {}
+                      } catch (Throwable ignored) {}
                       File balFile = new File(eco.getDataFolder(), "balances.yml");
                       if (balFile.exists()) {
                           YamlConfiguration yml = YamlConfiguration.loadConfiguration(balFile);
@@ -1151,7 +1151,7 @@ jobs:
                           prof.sins = sec.getLong("sins", 0L);
                           prof.trackedStatsPlayers.addAll(sec.getStringList("trackedStatsPlayers"));
                           for (String fid : sec.getStringList("friends")) {
-                              try { prof.friends.add(UUID.fromString(fid)); } catch (Exception ignored) {}
+                              try { prof.friends.add(UUID.fromString(fid)); } catch (Throwable ignored) {}
                           }
                           ConfigurationSection boolSec = sec.getConfigurationSection("booleans");
                           if (boolSec != null) {
@@ -1165,7 +1165,7 @@ jobs:
                               }
                           }
                           profiles.put(uuid, prof);
-                      } catch (Exception ignored) {}
+                      } catch (Throwable ignored) {}
                   }
               }
 
@@ -1250,5 +1250,5 @@ jobs:
       - name: Upload Plugin JAR
         uses: actions/upload-artifact@v4
         with:
-          name: StrudSMPCore-1.2.9
-          path: target/StrudSMPCore-1.2.9.jar
+          name: StrudSMPCore-1.2.10
+          path: target/StrudSMPCore-1.2.10.jar
