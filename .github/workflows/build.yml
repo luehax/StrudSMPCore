@@ -18,11 +18,11 @@ jobs:
           mkdir -p src/main/java/com/strudsen/core src/main/resources
           cat << 'EOF' > src/main/resources/plugin.yml
           name: StrudSMPCore
-          version: 1.2.11
+          version: 1.2.12
           main: com.strudsen.core.StrudSMPCore
           api-version: '1.21'
           description: Strud SMP Player Stats, Rank-Multiplied Sins, /sinbal, /afk, and Dialog Settings
-          softdepend: [StrudEconomy, DonutEconomy, StrudFriends, StrudsSpawners, StrudsHomes, StrudsRTP, StrudsCombat, StrudsTPA, StrudsRanks, floodgate, Geyser-Spigot]
+          softdepend: [StrudEconomy, DonutEconomy, StrudsSinShop, StrudFriends, StrudsSpawners, StrudsHomes, StrudsRTP, StrudsCombat, StrudsTPA, StrudsRanks, floodgate, Geyser-Spigot]
           commands:
             settings:
               description: Opens the Strud SMP Settings menu
@@ -53,7 +53,7 @@ jobs:
               <modelVersion>4.0.0</modelVersion>
               <groupId>com.strudsen</groupId>
               <artifactId>StrudSMPCore</artifactId>
-              <version>1.2.11</version>
+              <version>1.2.12</version>
               <packaging>jar</packaging>
               <properties>
                   <maven.compiler.source>21</maven.compiler.source>
@@ -90,6 +90,7 @@ jobs:
 
           import com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent;
           import io.papermc.paper.dialog.Dialog;
+          import io.papermc.paper.scoreboard.numbers.NumberFormat;
           import io.papermc.paper.event.player.AsyncChatEvent;
           import io.papermc.paper.registry.data.dialog.ActionButton;
           import io.papermc.paper.registry.data.dialog.DialogBase;
@@ -99,6 +100,7 @@ jobs:
           import net.kyori.adventure.text.Component;
           import net.kyori.adventure.text.event.ClickCallback;
           import net.kyori.adventure.text.format.NamedTextColor;
+          import net.kyori.adventure.text.format.TextColor;
           import net.kyori.adventure.text.format.TextDecoration;
           import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
           import org.bukkit.Bukkit;
@@ -150,6 +152,11 @@ jobs:
           import org.bukkit.plugin.java.JavaPlugin;
           import org.bukkit.potion.PotionEffect;
           import org.bukkit.potion.PotionEffectType;
+          import org.bukkit.scoreboard.Criteria;
+          import org.bukkit.scoreboard.DisplaySlot;
+          import org.bukkit.scoreboard.Objective;
+          import org.bukkit.scoreboard.Scoreboard;
+          import org.bukkit.scoreboard.Team;
           import org.jetbrains.annotations.NotNull;
 
           import java.io.File;
@@ -172,6 +179,33 @@ jobs:
               private final Map<UUID, UUID> lastMessager = new HashMap<>();
               private NamespacedKey actionKey;
               private NamespacedKey targetKey;
+
+              // Custom sleek scoreboard state (zero-flicker per-player boards)
+              private static final String SB_OBJ_NAME = "strudsmp_sb";
+              private static final String[] SB_ENTRIES = {
+                      "\u00A70\u00A7r", "\u00A71\u00A7r", "\u00A72\u00A7r", "\u00A73\u00A7r", "\u00A74\u00A7r",
+                      "\u00A75\u00A7r", "\u00A76\u00A7r", "\u00A77\u00A7r", "\u00A78\u00A7r", "\u00A79\u00A7r",
+                      "\u00A7a\u00A7r", "\u00A7b\u00A7r", "\u00A7c\u00A7r", "\u00A7d\u00A7r", "\u00A7e\u00A7r"
+              };
+              private static final TextColor C_PINK = TextColor.color(0xF472B6);
+              private static final TextColor C_DARK_PINK = TextColor.color(0xD63384);
+              private static final TextColor C_PURPLE = TextColor.color(0xA855F7);
+              private static final TextColor C_ACCENT = TextColor.color(0x7C3AED);
+              private static final TextColor C_LABEL = TextColor.color(0x94A3B8);
+              private static final TextColor C_WHITE = TextColor.color(0xF8FAFC);
+              private static final TextColor C_MINT = TextColor.color(0x4ADE80);
+              private static final TextColor C_GOLD = TextColor.color(0xFBBF24);
+              private static final TextColor C_CORAL = TextColor.color(0xFB7185);
+              private static final TextColor C_CYAN = TextColor.color(0x38BDF8);
+              private static final TextColor C_SOFT_GOLD = TextColor.color(0xFDE047);
+
+              private final Map<UUID, Scoreboard> playerScoreboards = new HashMap<>();
+              private final Map<UUID, List<Component>> lastScoreboardLines = new HashMap<>();
+
+              // Signals StrudEconomy to yield the old sidebar to StrudSMPCore's revamped scoreboard
+              public boolean ownsScoreboard() {
+                  return true;
+              }
 
               public long getSins(UUID uuid) {
                   return getProfile(uuid).sins;
@@ -318,8 +352,12 @@ jobs:
                       }
                   });
 
+                  // Live 1-second zero-flicker scoreboard refresh (includes live Daily Shop timer & Mythic alerts)
+                  Bukkit.getScheduler().runTaskTimer(this, this::updateAllScoreboards, 20L, 20L);
+                  Bukkit.getScheduler().runTask(this, this::updateAllScoreboards);
+
                   Bukkit.getScheduler().runTaskTimer(this, this::saveAllData, 2400L, 2400L);
-                  getLogger().info("StrudSMPCore v1.2.11 enabled! Dialog /settings + AH Confirm + Pearl Death Toggle.");
+                  getLogger().info("StrudSMPCore v1.2.12 enabled! Revamped Scoreboard, Daily Shop Sidebar & Granular /settings.");
               }
 
               @Override
@@ -618,17 +656,12 @@ jobs:
                           ActionButton.create(
                                   settingsLabel("paper", "Scoreboard: ")
                                           .append(Component.text(sbOn ? "ON" : "OFF", sbOn ? NamedTextColor.GREEN : NamedTextColor.RED)),
-                                  Component.text("Toggle your StrudEconomy sidebar scoreboard"),
+                                  Component.text("Customize your scoreboard — toggle the whole board or Money, Ping, Sins, Kills, Deaths, Playtime & Daily Shop"),
                                   150,
                                   DialogAction.customClick((r, a) -> {
                                       if (a instanceof Player p) {
                                           playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
-                                          PlayerProfile liveProf = getProfile(p.getUniqueId());
-                                          boolean nextSb = !liveProf.getBool("sb_enabled", true);
-                                          liveProf.booleans.put("sb_enabled", nextSb);
-                                          saveAllDataAsync();
-                                          p.performCommand("sidebar");
-                                          openSettingsMainDialog(p);
+                                          openSettingsCategoryDialog(p, "SCOREBOARD");
                                       }
                                   }, ClickCallback.Options.builder().uses(1).build())
                           )
@@ -652,7 +685,24 @@ jobs:
                   PlayerProfile prof = getProfile(player.getUniqueId());
                   List<ActionButton> buttons = new ArrayList<>();
                   String title;
+                  int cols = 1;
+                  int btnWidth = 250;
                   switch (cat) {
+                      case "SCOREBOARD" -> {
+                          title = "Settings - Scoreboard";
+                          cols = 2;
+                          btnWidth = 155;
+                          buttons.add(dialogToggleBtn("Scoreboard", prof.getBool("sb_enabled", true), player, cat, "sb_enabled", btnWidth));
+                          buttons.add(dialogToggleBtn("IGN", prof.getBool("sb_show_ign", true), player, cat, "sb_show_ign", btnWidth));
+                          buttons.add(dialogToggleBtn("Ping", prof.getBool("sb_show_ping", true), player, cat, "sb_show_ping", btnWidth));
+                          buttons.add(dialogToggleBtn("Money", prof.getBool("sb_show_money", true), player, cat, "sb_show_money", btnWidth));
+                          buttons.add(dialogToggleBtn("Sins", prof.getBool("sb_show_sins", true), player, cat, "sb_show_sins", btnWidth));
+                          buttons.add(dialogToggleBtn("Kills", prof.getBool("sb_show_kills", true), player, cat, "sb_show_kills", btnWidth));
+                          buttons.add(dialogToggleBtn("Deaths", prof.getBool("sb_show_deaths", true), player, cat, "sb_show_deaths", btnWidth));
+                          buttons.add(dialogToggleBtn("Playtime", prof.getBool("sb_show_playtime", true), player, cat, "sb_show_playtime", btnWidth));
+                          buttons.add(dialogToggleBtn("Daily Shop", prof.getBool("sb_show_daily", true), player, cat, "sb_show_daily", btnWidth));
+                          buttons.add(dialogToggleBtn("Server IP", prof.getBool("sb_show_ip", true), player, cat, "sb_show_ip", btnWidth));
+                      }
                       case "CHAT" -> {
                           title = "Settings - Chat";
                           buttons.add(dialogCycleBtn("Private Messages", prof.getStr("private_messages", "Anyone"), player, cat, "private_messages"));
@@ -708,19 +758,24 @@ jobs:
                           }, ClickCallback.Options.builder().uses(1).build())
                   );
 
+                  final int finalCols = cols;
                   Dialog dialog = Dialog.create(builder -> builder.empty()
                           .base(DialogBase.builder(Component.text(title, NamedTextColor.WHITE))
                                   .pause(false).afterAction(DialogBase.DialogAfterAction.NONE)
                                   .build())
-                          .type(DialogType.multiAction(buttons).exitAction(backBtn).columns(1).build())
+                          .type(DialogType.multiAction(buttons).exitAction(backBtn).columns(finalCols).build())
                   );
                   player.showDialog(dialog);
               }
 
               private ActionButton dialogToggleBtn(String label, boolean state, Player player, String cat, String key) {
+                  return dialogToggleBtn(label, state, player, cat, key, 250);
+              }
+
+              private ActionButton dialogToggleBtn(String label, boolean state, Player player, String cat, String key, int width) {
                   Component text = Component.text(label + ": ", NamedTextColor.WHITE)
                           .append(Component.text(state ? "ON" : "OFF", state ? NamedTextColor.GREEN : NamedTextColor.RED));
-                  return ActionButton.create(text, Component.text("Toggle " + label, NamedTextColor.GRAY), 250,
+                  return ActionButton.create(text, Component.text("Toggle " + label, NamedTextColor.GRAY), width,
                           DialogAction.customClick((r, a) -> {
                               if (a instanceof Player p) {
                                   playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
@@ -738,6 +793,8 @@ jobs:
                                       clearNearbyNaturalHostiles(p, 96.0);
                                   } else if (key.equals("phantom_spawning") && !next) {
                                       clearNearbyNaturalPhantoms(p, 96.0);
+                                  } else if (key.startsWith("sb_")) {
+                                      updatePlayerScoreboard(p);
                                   }
                                   saveAllDataAsync();
                                   openSettingsCategoryDialog(p, cat);
@@ -765,6 +822,263 @@ jobs:
                                   openSettingsCategoryDialog(p, cat);
                               }
                           }, ClickCallback.Options.builder().uses(1).build()));
+              }
+
+              // ==================== SLEEK REVAMPED SCOREBOARD & DAILY SHOP BRIDGE ====================
+
+              private Component gradientText(String text, int startRgb, int endRgb, boolean bold) {
+                  if (text == null || text.isEmpty()) return Component.empty();
+                  int r1 = (startRgb >> 16) & 0xFF, g1 = (startRgb >> 8) & 0xFF, b1 = startRgb & 0xFF;
+                  int r2 = (endRgb >> 16) & 0xFF, g2 = (endRgb >> 8) & 0xFF, b2 = endRgb & 0xFF;
+                  int len = text.length();
+                  net.kyori.adventure.text.TextComponent.Builder out = Component.text();
+                  for (int i = 0; i < len; i++) {
+                      double t = (len == 1) ? 0.0 : ((double) i / (len - 1));
+                      int r = (int) Math.round(r1 + (r2 - r1) * t);
+                      int g = (int) Math.round(g1 + (g2 - g1) * t);
+                      int b = (int) Math.round(b1 + (b2 - b1) * t);
+                      Component ch = Component.text(String.valueOf(text.charAt(i)), TextColor.color(r, g, b));
+                      if (bold) ch = ch.decorate(TextDecoration.BOLD);
+                      out.append(ch);
+                  }
+                  return out.build();
+              }
+
+              private String formatPlaytimeCompact(long totalSeconds) {
+                  long days = totalSeconds / 86400L;
+                  long hours = (totalSeconds % 86400L) / 3600L;
+                  long mins = (totalSeconds % 3600L) / 60L;
+                  if (days > 0L) return days + "d " + hours + "h";
+                  if (hours > 0L) return hours + "h " + mins + "m";
+                  return mins + "m";
+              }
+
+              private record DailySidebarStatus(boolean available, boolean mythicLive, String timeLeft) {}
+
+              private DailySidebarStatus fetchDailyShopStatus() {
+                  Plugin sinShop = Bukkit.getPluginManager().getPlugin("StrudsSinShop");
+                  if (sinShop != null && sinShop.isEnabled()) {
+                      try {
+                          boolean mythic = false;
+                          try {
+                              Object mRes = sinShop.getClass().getMethod("isMythicLive").invoke(sinShop);
+                              if (mRes instanceof Boolean b) mythic = b;
+                          } catch (Throwable ignored) {}
+
+                          String timeStr = null;
+                          try {
+                              Object tRes = sinShop.getClass().getMethod("getDailyTimeLeftCompact").invoke(sinShop);
+                              if (tRes instanceof String s && !s.isBlank()) timeStr = s;
+                          } catch (Throwable ignored) {}
+
+                          if (timeStr == null) {
+                              File dailyFile = new File(sinShop.getDataFolder(), "dailyshop.yml");
+                              if (dailyFile.exists()) {
+                                  YamlConfiguration yml = YamlConfiguration.loadConfiguration(dailyFile);
+                                  long nextAt = yml.getLong("next-refresh-at", 0L);
+                                  if (nextAt > 0L) {
+                                      long diffSec = Math.max(0L, (nextAt - System.currentTimeMillis()) / 1000L);
+                                      long h = diffSec / 3600L;
+                                      long m = (diffSec % 3600L) / 60L;
+                                      long s = diffSec % 60L;
+                                      timeStr = h > 0 ? String.format("%dh %dm", h, m) : String.format("%dm %02ds", m, s);
+                                  }
+                                  for (String oid : yml.getStringList("active-ids")) {
+                                      if (oid != null && oid.startsWith("daily_mythic_")) {
+                                          mythic = true;
+                                          break;
+                                      }
+                                  }
+                              }
+                          }
+                          if (timeStr != null || mythic) {
+                              return new DailySidebarStatus(true, mythic, timeStr != null ? timeStr : "Soon");
+                          }
+                      } catch (Throwable ignored) {}
+                  }
+                  return new DailySidebarStatus(false, false, "");
+              }
+
+              private Component statRow(String label, Component value) {
+                  return Component.text("▎ ", C_ACCENT)
+                          .append(Component.text(label + " ", C_LABEL))
+                          .append(value);
+              }
+
+              private void updateAllScoreboards() {
+                  DailySidebarStatus dailyStatus = fetchDailyShopStatus();
+                  for (Player p : Bukkit.getOnlinePlayers()) {
+                      updatePlayerScoreboard(p, dailyStatus);
+                  }
+              }
+
+              public void updatePlayerScoreboard(Player player) {
+                  updatePlayerScoreboard(player, fetchDailyShopStatus());
+              }
+
+              private void updatePlayerScoreboard(Player player, DailySidebarStatus dailyStatus) {
+                  if (player == null || !player.isOnline()) return;
+                  UUID id = player.getUniqueId();
+                  PlayerProfile prof = getProfile(id);
+
+                  if (!prof.getBool("sb_enabled", true)) {
+                      clearPlayerScoreboard(player);
+                      return;
+                  }
+
+                  List<Component> lines = new ArrayList<>();
+                  boolean showIgn = prof.getBool("sb_show_ign", true);
+                  boolean showPing = prof.getBool("sb_show_ping", true);
+                  boolean showMoney = prof.getBool("sb_show_money", true);
+                  boolean showSins = prof.getBool("sb_show_sins", true);
+                  boolean showKills = prof.getBool("sb_show_kills", true);
+                  boolean showDeaths = prof.getBool("sb_show_deaths", true);
+                  boolean showPlaytime = prof.getBool("sb_show_playtime", true);
+                  boolean showDaily = prof.getBool("sb_show_daily", true) && dailyStatus.available();
+                  boolean showIp = prof.getBool("sb_show_ip", true);
+
+                  boolean anyStats = showIgn || showPing || showMoney || showSins || showKills || showDeaths || showPlaytime;
+                  if (!anyStats && !showDaily && !showIp) {
+                      clearPlayerScoreboard(player);
+                      return;
+                  }
+
+                  lines.add(Component.empty());
+
+                  if (showIgn) {
+                      lines.add(statRow("IGN", Component.text(player.getName(), C_WHITE)));
+                  }
+                  if (showPing) {
+                      int ping = Math.max(0, player.getPing());
+                      TextColor pingCol = ping < 70 ? C_MINT : (ping < 150 ? C_GOLD : C_CORAL);
+                      lines.add(statRow("Ping", Component.text(ping + "ms", pingCol)));
+                  }
+                  if (showMoney) {
+                      String balStr = formatMoney(getEconomyBalance(id));
+                      lines.add(statRow("Money", Component.text(balStr, C_MINT)));
+                  }
+                  if (showSins) {
+                      String sinsStr = formatSins(prof.sins);
+                      lines.add(statRow("Sins", Component.text(sinsStr, C_PINK)));
+                  }
+                  if (showKills) {
+                      int kills = Math.max(prof.kills, player.getStatistic(Statistic.PLAYER_KILLS));
+                      lines.add(statRow("Kills", Component.text(String.valueOf(kills), C_GOLD)));
+                  }
+                  if (showDeaths) {
+                      int deaths = Math.max(prof.deaths, player.getStatistic(Statistic.DEATHS));
+                      lines.add(statRow("Deaths", Component.text(String.valueOf(deaths), C_CORAL)));
+                  }
+                  if (showPlaytime) {
+                      long ptSec = getEconomyPlaytimeSeconds(player);
+                      lines.add(statRow("Playtime", Component.text(formatPlaytimeCompact(ptSec), C_CYAN)));
+                  }
+
+                  if (showDaily) {
+                      if (anyStats) lines.add(Component.empty());
+                      if (dailyStatus.mythicLive()) {
+                          lines.add(Component.text("★ ", C_GOLD, TextDecoration.BOLD)
+                                  .append(Component.text("Daily ", C_CORAL, TextDecoration.BOLD))
+                                  .append(Component.text("MYTHIC! ", C_SOFT_GOLD, TextDecoration.BOLD))
+                                  .append(Component.text("/daily", C_CYAN).decoration(TextDecoration.BOLD, false)));
+                      } else {
+                          lines.add(Component.text("▎ ", C_DARK_PINK)
+                                  .append(Component.text("Daily ", C_LABEL))
+                                  .append(Component.text(dailyStatus.timeLeft(), C_GOLD))
+                                  .append(Component.text(" /daily", C_PURPLE)));
+                      }
+                  }
+
+                  if (showIp) {
+                      if (anyStats || showDaily) lines.add(Component.empty());
+                      lines.add(gradientText("play.strudsmp.net", 0xD63384, 0xA855F7, false));
+                  }
+
+                  // Hard cap at 15 lines (Minecraft sidebar max)
+                  if (lines.size() > SB_ENTRIES.length) {
+                      lines = new ArrayList<>(lines.subList(0, SB_ENTRIES.length));
+                  }
+
+                  Scoreboard sb = playerScoreboards.get(id);
+                  boolean needsAttach = false;
+                  if (sb == null) {
+                      sb = Bukkit.getScoreboardManager().getNewScoreboard();
+                      playerScoreboards.put(id, sb);
+                      needsAttach = true;
+                  }
+                  if (player.getScoreboard() != sb) {
+                      needsAttach = true;
+                  }
+
+                  Objective obj = sb.getObjective(SB_OBJ_NAME);
+                  Component title = Component.text("✦ ", C_DARK_PINK, TextDecoration.BOLD)
+                          .append(gradientText("StrudSMP", 0xFF4FA3, 0x9333EA, true))
+                          .append(Component.text(" ✦", C_PURPLE, TextDecoration.BOLD));
+                  if (obj == null) {
+                      obj = sb.registerNewObjective(SB_OBJ_NAME, Criteria.DUMMY, title);
+                      obj.setDisplaySlot(DisplaySlot.SIDEBAR);
+                      obj.numberFormat(NumberFormat.blank());
+                  } else if (obj.getDisplaySlot() != DisplaySlot.SIDEBAR) {
+                      obj.setDisplaySlot(DisplaySlot.SIDEBAR);
+                  }
+
+                  List<Component> prevLines = lastScoreboardLines.get(id);
+                  int count = lines.size();
+                  boolean sizeChanged = (prevLines == null || prevLines.size() != count);
+
+                  if (sizeChanged) {
+                      for (int i = count; i < SB_ENTRIES.length; i++) {
+                          sb.resetScores(SB_ENTRIES[i]);
+                      }
+                  }
+
+                  for (int i = 0; i < count; i++) {
+                      String entry = SB_ENTRIES[i];
+                      String teamName = "ssb_" + i;
+                      Team team = sb.getTeam(teamName);
+                      if (team == null) {
+                          team = sb.registerNewTeam(teamName);
+                          team.addEntry(entry);
+                      } else if (!team.hasEntry(entry)) {
+                          team.addEntry(entry);
+                      }
+                      Component lineComp = lines.get(i);
+                      if (sizeChanged || prevLines == null || i >= prevLines.size() || !Objects.equals(prevLines.get(i), lineComp)) {
+                          team.prefix(lineComp);
+                          team.suffix(Component.empty());
+                      }
+                      int scoreVal = count - i;
+                      if (sizeChanged || obj.getScore(entry).getScore() != scoreVal) {
+                          obj.getScore(entry).setScore(scoreVal);
+                      }
+                  }
+
+                  lastScoreboardLines.put(id, lines);
+                  if (needsAttach) {
+                      player.setScoreboard(sb);
+                  }
+              }
+
+              private void clearPlayerScoreboard(Player player) {
+                  UUID id = player.getUniqueId();
+                  lastScoreboardLines.remove(id);
+                  Scoreboard sb = playerScoreboards.get(id);
+                  if (sb != null) {
+                      Objective obj = sb.getObjective(SB_OBJ_NAME);
+                      if (obj != null) {
+                          obj.unregister();
+                      }
+                      for (String entry : SB_ENTRIES) {
+                          sb.resetScores(entry);
+                      }
+                  }
+                  Scoreboard active = player.getScoreboard();
+                  if (active != null && active != Bukkit.getScoreboardManager().getMainScoreboard()) {
+                      Objective side = active.getObjective(DisplaySlot.SIDEBAR);
+                      if (side != null && SB_OBJ_NAME.equals(side.getName())) {
+                          side.unregister();
+                      }
+                  }
               }
 
               // ==================== AFK ====================
@@ -871,11 +1185,32 @@ jobs:
                   String raw = event.getMessage().trim();
                   if (!raw.startsWith("/")) return;
                   String[] parts = raw.substring(1).split("\\s+");
-                  if (parts.length < 2) return;
+                  if (parts.length < 1) return;
                   String label = parts[0].toLowerCase(Locale.ROOT);
                   int colon = label.indexOf(':');
                   if (colon >= 0) label = label.substring(colon + 1);
                   Player sender = event.getPlayer();
+
+                  if (label.equals("sidebar") || label.equals("sb") || label.equals("scoreboard")) {
+                      event.setCancelled(true);
+                      if (parts.length >= 2 && (parts[1].equalsIgnoreCase("toggle") || parts[1].equalsIgnoreCase("on") || parts[1].equalsIgnoreCase("off"))) {
+                          PlayerProfile prof = getProfile(sender.getUniqueId());
+                          boolean next = parts[1].equalsIgnoreCase("on") ? true
+                                  : (parts[1].equalsIgnoreCase("off") ? false : !prof.getBool("sb_enabled", true));
+                          prof.booleans.put("sb_enabled", next);
+                          saveAllDataAsync();
+                          updatePlayerScoreboard(sender);
+                          playUiSound(sender, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
+                          sender.sendMessage(Component.text("✦ Scoreboard turned ", NamedTextColor.LIGHT_PURPLE)
+                                  .append(Component.text(next ? "ON" : "OFF", next ? NamedTextColor.GREEN : NamedTextColor.RED, TextDecoration.BOLD))
+                                  .append(Component.text(" (use /sidebar to customize lines)", NamedTextColor.GRAY).decoration(TextDecoration.BOLD, false)));
+                      } else {
+                          playUiSound(sender, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
+                          openSettingsCategoryDialog(sender, "SCOREBOARD");
+                      }
+                      return;
+                  }
+                  if (parts.length < 2) return;
 
                   if (label.equals("r") || label.equals("reply") || label.equals("er") || label.equals("ereply")) {
                       String senderDmMode = getProfile(sender.getUniqueId()).getStr("private_messages", "Anyone");
@@ -967,6 +1302,14 @@ jobs:
                   }
               }
 
+              @EventHandler(priority = EventPriority.MONITOR)
+              public void onJoinScoreboard(PlayerJoinEvent event) {
+                  Player p = event.getPlayer();
+                  Bukkit.getScheduler().runTaskLater(this, () -> {
+                      if (p.isOnline()) updatePlayerScoreboard(p);
+                  }, 2L);
+              }
+
               @EventHandler(priority = EventPriority.HIGH)
               public void onQuitPrivacy(PlayerQuitEvent event) {
                   Component quitMsg = event.quitMessage();
@@ -985,6 +1328,8 @@ jobs:
                   afkSinceMs.remove(id);
                   afkAnchorLoc.remove(id);
                   lastPassiveSinMs.remove(id);
+                  playerScoreboards.remove(id);
+                  lastScoreboardLines.remove(id);
                   saveAllData();
               }
 
@@ -1308,5 +1653,5 @@ jobs:
       - name: Upload Plugin JAR
         uses: actions/upload-artifact@v4
         with:
-          name: StrudSMPCore-1.2.11
-          path: target/StrudSMPCore-1.2.11.jar
+          name: StrudSMPCore-1.2.12
+          path: target/StrudSMPCore-1.2.12.jar
