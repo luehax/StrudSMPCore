@@ -18,7 +18,7 @@ jobs:
           mkdir -p src/main/java/com/strudsen/core src/main/resources
           cat << 'EOF' > src/main/resources/plugin.yml
           name: StrudSMPCore
-          version: 1.2.14
+          version: 1.2.15
           main: com.strudsen.core.StrudSMPCore
           api-version: '1.21'
           description: Strud SMP Player Stats, Rank-Multiplied Sins, /sinbal, /afk, and Dialog Settings
@@ -53,7 +53,7 @@ jobs:
               <modelVersion>4.0.0</modelVersion>
               <groupId>com.strudsen</groupId>
               <artifactId>StrudSMPCore</artifactId>
-              <version>1.2.14</version>
+              <version>1.2.15</version>
               <packaging>jar</packaging>
               <properties>
                   <maven.compiler.source>21</maven.compiler.source>
@@ -269,6 +269,10 @@ jobs:
                   return getProfile(target).getBool("duel_requests", true);
               }
 
+              public boolean canReceiveTeamRequest(UUID sender, UUID target) {
+                  return getProfile(target).getBool("team_requests", false);
+              }
+
               public boolean canReceiveMessage(UUID sender, UUID target) {
                   String senderMode = getProfile(sender).getStr("private_messages", "Anyone");
                   if (senderMode.equalsIgnoreCase("OFF")) return false;
@@ -361,7 +365,7 @@ jobs:
                   Bukkit.getScheduler().runTask(this, this::updateAllScoreboards);
 
                   Bukkit.getScheduler().runTaskTimer(this, this::saveAllData, 2400L, 2400L);
-                  getLogger().info("StrudSMPCore v1.2.14 enabled! Revamped Scoreboard, Daily Shop Sidebar & Granular /settings.");
+                  getLogger().info("StrudSMPCore v1.2.15 enabled! Revamped Scoreboard, Daily Shop Sidebar & Granular /settings.");
               }
 
               @Override
@@ -653,7 +657,7 @@ jobs:
                           ),
                           ActionButton.create(
                                   settingsLabel("iron_pickaxe", "General"),
-                                  Component.text("Allow Duel Requests, Confirm Purchases, Destroy Pearl on Death & /friends"),
+                                  Component.text("Allow Team Requests, Allow Duel Requests, Confirm Purchases, Destroy Pearl on Death & /friends"),
                                   150,
                                   DialogAction.customClick((r, a) -> {
                                       if (a instanceof Player p) {
@@ -786,6 +790,7 @@ jobs:
                       default -> {
                           title = "Settings - General";
                           buttons.add(dialogToggleBtn("Allow Duel Requests", prof.getBool("duel_requests", true), player, cat, "duel_requests"));
+                          buttons.add(dialogToggleBtn("Allow Team Requests", prof.getBool("team_requests", false), player, cat, "team_requests"));
                           buttons.add(dialogToggleBtn("Confirm AH Purchase", prof.getBool("ah_confirm_purchase", true), player, cat, "ah_confirm_purchase"));
                           buttons.add(dialogToggleBtn("Confirm ItemShop Purchase", prof.getBool("itemshop_confirm_purchase", true), player, cat, "itemshop_confirm_purchase"));
                           buttons.add(dialogToggleBtn("Mob Spawns", prof.getBool("mob_spawns", true), player, cat, "mob_spawns"));
@@ -1711,5 +1716,5 @@ jobs:
       - name: Upload Plugin JAR
         uses: actions/upload-artifact@v4
         with:
-          name: StrudSMPCore-1.2.14
-          path: target/StrudSMPCore-1.2.14.jar
+          name: StrudSMPCore-1.2.15
+          path: target/StrudSMPCore-1.2.15.jar
