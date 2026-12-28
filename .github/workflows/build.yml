@@ -18,7 +18,7 @@ jobs:
           mkdir -p src/main/java/com/strudsen/core src/main/resources
           cat << 'EOF' > src/main/resources/plugin.yml
           name: StrudSMPCore
-          version: 1.2.12
+          version: 1.2.14
           main: com.strudsen.core.StrudSMPCore
           api-version: '1.21'
           description: Strud SMP Player Stats, Rank-Multiplied Sins, /sinbal, /afk, and Dialog Settings
@@ -53,7 +53,7 @@ jobs:
               <modelVersion>4.0.0</modelVersion>
               <groupId>com.strudsen</groupId>
               <artifactId>StrudSMPCore</artifactId>
-              <version>1.2.12</version>
+              <version>1.2.14</version>
               <packaging>jar</packaging>
               <properties>
                   <maven.compiler.source>21</maven.compiler.source>
@@ -265,6 +265,10 @@ jobs:
                   return passesPrivacyRule(target, sender, mode);
               }
 
+              public boolean canReceiveDuelRequest(UUID sender, UUID target) {
+                  return getProfile(target).getBool("duel_requests", true);
+              }
+
               public boolean canReceiveMessage(UUID sender, UUID target) {
                   String senderMode = getProfile(sender).getStr("private_messages", "Anyone");
                   if (senderMode.equalsIgnoreCase("OFF")) return false;
@@ -357,7 +361,7 @@ jobs:
                   Bukkit.getScheduler().runTask(this, this::updateAllScoreboards);
 
                   Bukkit.getScheduler().runTaskTimer(this, this::saveAllData, 2400L, 2400L);
-                  getLogger().info("StrudSMPCore v1.2.12 enabled! Revamped Scoreboard, Daily Shop Sidebar & Granular /settings.");
+                  getLogger().info("StrudSMPCore v1.2.14 enabled! Revamped Scoreboard, Daily Shop Sidebar & Granular /settings.");
               }
 
               @Override
@@ -389,19 +393,56 @@ jobs:
                   return 1;
               }
 
+              private final java.util.concurrent.ConcurrentHashMap<UUID, Long> cachedDiskPlaytime = new java.util.concurrent.ConcurrentHashMap<>();
+              private final java.util.concurrent.ConcurrentHashMap<UUID, Long> cachedDiskBalances = new java.util.concurrent.ConcurrentHashMap<>();
+              private volatile long lastPlaytimeCacheMs = 0L;
+              private volatile long lastBalanceCacheMs = 0L;
+
+              private void refreshPlaytimeCacheAsync(Plugin eco) {
+                  long now = System.currentTimeMillis();
+                  if (now - lastPlaytimeCacheMs < 15_000L) return;
+                  lastPlaytimeCacheMs = now;
+                  File ptFile = new File(eco.getDataFolder(), "playtime.yml");
+                  Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+                      if (!ptFile.exists()) return;
+                      YamlConfiguration yml = YamlConfiguration.loadConfiguration(ptFile);
+                      for (String k : yml.getKeys(false)) {
+                          try {
+                              UUID id = UUID.fromString(k);
+                              long val = yml.getLong(k, -1L);
+                              if (val >= 0L) cachedDiskPlaytime.put(id, val);
+                          } catch (Throwable ignored) {}
+                      }
+                  });
+              }
+
+              private void refreshBalanceCacheAsync(Plugin eco) {
+                  long now = System.currentTimeMillis();
+                  if (now - lastBalanceCacheMs < 10_000L) return;
+                  lastBalanceCacheMs = now;
+                  File balFile = new File(eco.getDataFolder(), "balances.yml");
+                  Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+                      if (!balFile.exists()) return;
+                      YamlConfiguration yml = YamlConfiguration.loadConfiguration(balFile);
+                      for (String k : yml.getKeys(false)) {
+                          try {
+                              UUID id = UUID.fromString(k);
+                              cachedDiskBalances.put(id, Math.max(0L, yml.getLong(k, 0L)));
+                          } catch (Throwable ignored) {}
+                      }
+                  });
+              }
+
               private long getEconomyBalance(UUID uuid) {
                   Plugin eco = getEconomyPlugin();
                   if (eco != null && eco.isEnabled()) {
                       try {
                           Method m = eco.getClass().getMethod("getBalance", UUID.class);
                           Object res = m.invoke(eco, uuid);
-                          if (res instanceof Long bal) return bal;
+                          if (res instanceof Number n) return Math.max(0L, n.longValue());
                       } catch (Throwable ignored) {}
-                      File balFile = new File(eco.getDataFolder(), "balances.yml");
-                      if (balFile.exists()) {
-                          YamlConfiguration yml = YamlConfiguration.loadConfiguration(balFile);
-                          return yml.getLong(uuid.toString(), eco.getConfig().getLong("starting-balance", 100L));
-                      }
+                      refreshBalanceCacheAsync(eco);
+                      return cachedDiskBalances.getOrDefault(uuid, 0L);
                   }
                   return 0L;
               }
@@ -409,12 +450,9 @@ jobs:
               private long getEconomyPlaytimeSeconds(OfflinePlayer target) {
                   Plugin eco = getEconomyPlugin();
                   if (eco != null) {
-                      File ptFile = new File(eco.getDataFolder(), "playtime.yml");
-                      if (ptFile.exists()) {
-                          YamlConfiguration yml = YamlConfiguration.loadConfiguration(ptFile);
-                          long saved = yml.getLong(target.getUniqueId().toString(), -1L);
-                          if (saved >= 0L) return saved;
-                      }
+                      refreshPlaytimeCacheAsync(eco);
+                      Long cached = cachedDiskPlaytime.get(target.getUniqueId());
+                      if (cached != null && cached >= 0L) return cached;
                   }
                   if (target.hasPlayedBefore() || target.isOnline()) {
                       return target.getStatistic(Statistic.PLAY_ONE_MINUTE) / 20L;
@@ -576,6 +614,7 @@ jobs:
               public void openSettingsMainDialog(Player player) {
                   PlayerProfile prof = getProfile(player.getUniqueId());
                   boolean mobsOn = prof.getBool("mob_spawns", true);
+                  boolean phantomOn = prof.getBool("phantom_spawning", true);
                   boolean sbOn = prof.getBool("sb_enabled", true);
 
                   List<ActionButton> buttons = List.of(
@@ -614,7 +653,7 @@ jobs:
                           ),
                           ActionButton.create(
                                   settingsLabel("iron_pickaxe", "General"),
-                                  Component.text("Confirm AH Purchase, Destroy Pearl on Death & /friends"),
+                                  Component.text("Allow Duel Requests, Confirm Purchases, Destroy Pearl on Death & /friends"),
                                   150,
                                   DialogAction.customClick((r, a) -> {
                                       if (a instanceof Player p) {
@@ -644,12 +683,31 @@ jobs:
                           ),
                           ActionButton.create(
                                   settingsLabel("brush", "Visuals"),
-                                  Component.text("Night Vision & Phantom visibility"),
+                                  Component.text("Night Vision"),
                                   150,
                                   DialogAction.customClick((r, a) -> {
                                       if (a instanceof Player p) {
                                           playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
                                           openSettingsCategoryDialog(p, "VISUALS");
+                                      }
+                                  }, ClickCallback.Options.builder().uses(1).build())
+                          ),
+                          ActionButton.create(
+                                  settingsLabel("phantom_membrane", "Phantom Spawning: ")
+                                          .append(Component.text(phantomOn ? "ON" : "OFF", phantomOn ? NamedTextColor.GREEN : NamedTextColor.RED)),
+                                  Component.text("Toggle natural Phantom spawning around you"),
+                                  150,
+                                  DialogAction.customClick((r, a) -> {
+                                      if (a instanceof Player p) {
+                                          playUiSound(p, Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
+                                          PlayerProfile liveProf = getProfile(p.getUniqueId());
+                                          boolean nextPhantoms = !liveProf.getBool("phantom_spawning", true);
+                                          liveProf.booleans.put("phantom_spawning", nextPhantoms);
+                                          if (!nextPhantoms) {
+                                              clearNearbyNaturalPhantoms(p, 96.0);
+                                          }
+                                          saveAllDataAsync();
+                                          openSettingsMainDialog(p);
                                       }
                                   }, ClickCallback.Options.builder().uses(1).build())
                           ),
@@ -718,7 +776,6 @@ jobs:
                       case "VISUALS" -> {
                           title = "Settings - Visuals";
                           buttons.add(dialogToggleBtn("Night Vision", prof.getBool("night_vision", false), player, cat, "night_vision"));
-                          buttons.add(dialogToggleBtn("Phantom Spawning", prof.getBool("phantom_spawning", true), player, cat, "phantom_spawning"));
                       }
                       case "PRIVACY" -> {
                           title = "Settings - Privacy";
@@ -728,6 +785,7 @@ jobs:
                       }
                       default -> {
                           title = "Settings - General";
+                          buttons.add(dialogToggleBtn("Allow Duel Requests", prof.getBool("duel_requests", true), player, cat, "duel_requests"));
                           buttons.add(dialogToggleBtn("Confirm AH Purchase", prof.getBool("ah_confirm_purchase", true), player, cat, "ah_confirm_purchase"));
                           buttons.add(dialogToggleBtn("Confirm ItemShop Purchase", prof.getBool("itemshop_confirm_purchase", true), player, cat, "itemshop_confirm_purchase"));
                           buttons.add(dialogToggleBtn("Mob Spawns", prof.getBool("mob_spawns", true), player, cat, "mob_spawns"));
@@ -1653,5 +1711,5 @@ jobs:
       - name: Upload Plugin JAR
         uses: actions/upload-artifact@v4
         with:
-          name: StrudSMPCore-1.2.12
-          path: target/StrudSMPCore-1.2.12.jar
+          name: StrudSMPCore-1.2.14
+          path: target/StrudSMPCore-1.2.14.jar
